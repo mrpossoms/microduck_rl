@@ -6,5 +6,5 @@ from mjlab_microduck.tasks.microduck_velocity_env_cfg import ENABLE_WALK_REWARDS
 
 def test_velocity_run_name_counts_the_driven_joints():
     driven = len(layout.JOINT_NAMES) - len(MicroduckRlCfg.actor.distribution_cfg["frozen"])
-    assert MicroduckRlCfg.run_name == f"velocity_xl330_{driven}j" + ("_walk" if ENABLE_WALK_REWARDS else "")
+    assert MicroduckRlCfg.run_name == f"velocity_xl330_{driven}j" + ("_walk2" if ENABLE_WALK_REWARDS else "")
     assert MicroduckRlCfg.experiment_name == "velocity"  # the folder: keeps older runs resumable
