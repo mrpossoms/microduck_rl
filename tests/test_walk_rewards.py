@@ -86,3 +86,25 @@ def test_stepping_reward_moves_to_the_new_term():
 
 def test_velstand_keeps_the_stock_terms():
     assert "air_time_moving" not in make_microduck_velstand_env_cfg().rewards
+
+
+@pytest.mark.parametrize("speed", [0.1, 0.2, 0.4])
+def test_standing_still_earns_little_at_any_commanded_speed(speed):
+    rel = {**LIN, "rel_std": vel.WALK_REWARD_REL_STD}
+    track = lambda vx: _run(microduck_mdp.track_mean_linear_velocity, (speed, 0.0, 0.0), lambda t: (vx, 0.0, 0.0), **rel)[0]  # noqa: E731
+    assert track(0.0) < 0.21
+    assert track(0.5 * speed) > 2.5 * track(0.0)
+    assert track(speed) == pytest.approx(1.0, abs=0.01)
+
+
+def test_standing_and_turning_commands_keep_the_stock_tolerance():
+    rel = {**LIN, "rel_std": vel.WALK_REWARD_REL_STD}
+    for command in ((0.0, 0.0, 0.0), (0.01, 0.0, 1.0)):
+        drift = lambda t: (0.05, 0.0, 0.0)  # noqa: E731
+        with_rel = _run(microduck_mdp.track_mean_linear_velocity, command, drift, **rel)[0]
+        assert with_rel == pytest.approx(_run(microduck_mdp.track_mean_linear_velocity, command, drift, **LIN)[0])
+
+
+def test_the_walk_uses_the_relative_tolerance():
+    cfg = vel.make_microduck_velocity_env_cfg(walk_rewards=True)
+    assert cfg.rewards["track_linear_velocity"].params["rel_std"] == vel.WALK_REWARD_REL_STD

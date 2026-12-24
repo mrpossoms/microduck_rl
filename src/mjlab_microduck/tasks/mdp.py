@@ -5848,13 +5848,33 @@ class _MeanBaseVelocity:
 
 
 class track_mean_linear_velocity(_MeanBaseVelocity):
-    """mjlab's track_linear_velocity with the horizontal velocity averaged over ``tau_s``."""
+    """mjlab's track_linear_velocity with the horizontal velocity averaged over ``tau_s``.
 
-    def __call__(self, env, std: float, command_name: str, tau_s: float, asset_cfg=_DEFAULT_ASSET_CFG) -> torch.Tensor:
-        command = env.command_manager.get_command(command_name)
-        error = torch.sum(torch.square(command[:, :2] - self._update(env, tau_s)[:, :2]), dim=1)
-        error = error + torch.square(self._asset.data.root_link_lin_vel_b[:, 2])
-        return torch.exp(-error / std**2)
+    With ``rel_std`` the tolerance follows the commanded speed: ``rel_std`` times it, within
+    [``min_std``, ``std``]. A fixed tolerance pays a robot that ignores a slow command almost
+    in full. Commands below ``min_speed`` (stand, turn on the spot) keep ``std``.
+    """
+
+    def __call__(
+        self,
+        env,
+        std: float,
+        command_name: str,
+        tau_s: float,
+        rel_std: float | None = None,
+        min_std: float = 0.07,
+        min_speed: float = 0.05,
+        asset_cfg=_DEFAULT_ASSET_CFG,
+    ) -> torch.Tensor:
+        command = env.command_manager.get_command(command_name)[:, :2]
+        error = torch.sum(torch.square(command - self._update(env, tau_s)[:, :2]), dim=1)
+        tolerance = torch.full_like(error, std)
+        if rel_std is not None:
+            speed = torch.norm(command, dim=1)
+            tolerance = torch.where(speed < min_speed, tolerance, (rel_std * speed).clamp(min_std, std))
+        # Bobbing up and down is part of walking at any speed: it keeps the fixed tolerance.
+        bob = torch.square(self._asset.data.root_link_lin_vel_b[:, 2]) / std**2
+        return torch.exp(-error / tolerance**2 - bob)
 
 
 class track_mean_yaw_rate(_MeanBaseVelocity):
