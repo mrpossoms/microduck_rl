@@ -141,6 +141,25 @@ for the worst command; it is what heats a servo.
 | 2 × XL330 (knee) + 4 × SCS0009, no hip roll | ~$91 | needs the 6-joint robot to walk |
 | 8 × SCS0009 | ~$72 | knees and hip roll overloaded |
 
+### More candidates (2026-12-24)
+
+Knees need about 0.2 N·m RMS, 0.5 N·m peak and 8 rad/s.
+
+| Servo | Price | Weight | Rated / stall at 6 V | No-load speed | Position | Fit |
+|---|---|---|---|---|---|---|
+| Feetech FS9225M | $4–6 marketplace, €9.90 retail | 29 g | not listed / 0.51 N·m | 8.7 rad/s | analog wire | cheapest possible knee; unproven |
+| Feetech ST-3036 | $11–32 | 17.7 g | 0.15 / 0.44 N·m | 11.6 rad/s | 12-bit magnetic, bus | hips; knees overloaded |
+| Feetech HL-3604 | no price found | 12.5 g | 0.14 / 0.39–0.43 N·m | 18.8 rad/s | 12-bit magnetic, bus | hips; an SCS0009-sized upgrade |
+| Feetech HD-1910 | $19–37 | 21 g | 0.29 / 0.98–1.18 N·m | 9.6–11.6 rad/s | 12-bit magnetic, bus | every joint, but saves little |
+
+- **FS9225M:** an ordinary PWM servo with its potentiometer on a fourth wire. Needs one analog
+  input per servo, gives no control over the position gain, and its continuous torque is unknown.
+  Bench-test one before designing around it: hold 0.2 N·m for ten minutes and log temperature,
+  position noise and response.
+- **HD-1910:** made for Microduck copies. Seller claims of 2.5 times the XL330's torque are not
+  supported by the measured BAM model in LuwuDynamics/xgoduck_rl (Apache-2.0), which gives about
+  the XL330's stall torque. Its output horn protrudes, so XL330 brackets do not fit.
+
 Costs use $27.49 and $8.99. The two servo families speak different protocols, so plan for one
 serial bus each.
 
@@ -294,6 +313,13 @@ For reference, the simulated Microduck weighs 0.82 kg.
 - S288: [price and specs](https://physicalailab.io/en/unitree-s288-vs-j288-brushless-servo-price-specs/),
   [torque doubts](https://github.com/fanhao375/microduck-replica/blob/master/docs/actuator-selection.en.md),
   [$89 listing](https://www.4gltemall.com/unitree-ys-342026-s288.html)
+- FS9225M: [retail and specs](https://www.premium-modellbau.de/en/feetech-fs9225m-digital-servo-29g-5-2kg-0-12sec-4-8v-6v-robotik-2700-feedback),
+  [marketplace](https://feixiang668.en.made-in-china.com/product/NCKmLWuhywkv/China-2020-New-Servo-Feetech-5kg-Digital-Metal-Gear-with-Feedback-Servo-Fs9225m.html)
+- [ST-3036](https://ftservo.github.io/ftservo-wiki/en/products/models/st-3036-c001/main/),
+  [HL-3604](https://ftservo.github.io/ftservo-wiki/en/products/models/hl-3604-c001/main/),
+  [HD-1910](https://ftservo.github.io/ftservo-wiki/en/products/models/hd-1910-c001/main/): Feetech wiki.
+  HD-1910 [5-pack price](https://www.aliexpress.us/item/3256813293770552.html),
+  [measured model](https://github.com/LuwuDynamics/xgoduck_rl)
 - LX-16A: [Hiwonder](https://www.hiwonder.com/products/lx-16a), from search results; the page could not be opened
 - S-U300: [Futaba USA](https://futabausa.com/product/s-u300-standard-servo/)
 - HTD-45H: [RobotShop](https://www.robotshop.com/products/hiwonder-hiwonder-htd-45h-high-voltage-serial-bus-servo-w-45kg-torque-three-connectors-data-feedback)
