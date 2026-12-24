@@ -22,6 +22,15 @@ from copy import deepcopy
 
 NUM_STEPS_PER_ENV = 24
 
+# Servo load penalty: sum over servos of (torque / SERVO_RATED_TORQUE_NM)².
+# A robot with other servos overrides cfg.rewards["servo_load"].params["rated_torque_nm"].
+ENABLE_SERVO_LOAD_PENALTY = True
+# ASSUMED: ROBOTIS lists no continuous torque for the XL330. A third of its 0.60 N.m
+# stall at 6 V, the same ratio as the SCS0009's listed figures (0.074 / 0.226).
+SERVO_RATED_TORQUE_NM = 0.2
+# (iteration, weight): off until the gait exists, so "do nothing" does not win early.
+SERVO_LOAD_WEIGHT_STAGES = ((0, 0.0), (500, -0.01), (1000, -0.02), (1500, -0.03))
+
 # Fraction of envs commanded to spin on the spot (lin=0, |ang| ∈ [0.4·max, max]).
 TURN_IN_PLACE_FRACTION = 0.15
 
@@ -357,6 +366,22 @@ def make_microduck_velocity_env_cfg(
     # Action smoothness: stage-0 value; the action_rate_weight curriculum below
     # ramps it -0.1 → -1.0 by iter 1500.
     cfg.rewards["action_rate_l2"].weight = -0.1
+
+    if ENABLE_SERVO_LOAD_PENALTY:
+        cfg.rewards["servo_load"] = RewardTermCfg(
+            func=microduck_mdp.servo_load_l2,
+            weight=SERVO_LOAD_WEIGHT_STAGES[0][1],
+            params={"rated_torque_nm": SERVO_RATED_TORQUE_NM},
+        )
+        cfg.curriculum["servo_load_weight"] = CurriculumTermCfg(
+            func=microduck_mdp.reward_weight,
+            params={
+                "reward_name": "servo_load",
+                "weight_stages": [
+                    {"step": it * NUM_STEPS_PER_ENV, "weight": w} for it, w in SERVO_LOAD_WEIGHT_STAGES
+                ],
+            },
+        )
 
     cfg.rewards["foot_clearance"].params["command_threshold"] = 0.01
     cfg.rewards["foot_clearance"].params["target_height"] = 0.02  # Increased from 0.01 to penalize dragging
@@ -938,6 +963,11 @@ frozen_joints = [
     "mouth"
 ]
 
+# Names what a run trained, e.g. velocity_xl330_8j_load: servo, driven joints, servo load penalty on.
+RUN_NAME = f"velocity_xl330_{len(layout.JOINT_NAMES) - len(frozen_joints)}j" + (
+    "_load" if ENABLE_SERVO_LOAD_PENALTY else ""
+)
+
 MicroduckRlCfg = RslRlOnPolicyRunnerCfg(
     actor=RslRlModelCfg(
         hidden_dims=(512, 256, 128),
@@ -972,7 +1002,7 @@ MicroduckRlCfg = RslRlOnPolicyRunnerCfg(
     ),
     wandb_project="mjlab_microduck",
     experiment_name="velocity",  # Directory name
-    run_name="velocity",  # Appended to datetime in wandb: <datetime>_velocity
+    run_name=RUN_NAME,  # Appended to datetime in wandb: <datetime>_<run_name>
     save_interval=250,
     num_steps_per_env=24,
     max_iterations=50_000,

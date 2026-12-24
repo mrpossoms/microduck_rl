@@ -1821,6 +1821,21 @@ def joint_torques_l2(
     return torch.sum(torch.square(actuator_forces), dim=1)
 
 
+def servo_load_l2(
+    env: ManagerBasedRlEnv,
+    rated_torque_nm: float,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Sum over servos of (torque / rated continuous torque)². Cost >= 0: negative weight.
+
+    Motor heating goes with torque², so a servo averaging 1.0 here runs exactly at
+    its continuous rating (RMS). Relative to the rating, one weight means the same
+    thing for every servo model.
+    """
+    asset: Entity = env.scene[asset_cfg.name]
+    return torch.sum(torch.square(asset.data.actuator_force / rated_torque_nm), dim=1)
+
+
 def joint_torque_rate_l2(
     env: ManagerBasedRlEnv,
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,

@@ -628,6 +628,9 @@ def _add_body_control(cfg: ManagerBasedRlEnvCfg, play: bool) -> None:
 def make_microduck_velstand_env_cfg(play: bool = False, rough: bool = False) -> ManagerBasedRlEnvCfg:
     # Walk layer: the PROVEN velocity recipe, verbatim.
     cfg = make_microduck_velocity_env_cfg(play=play, rough=rough)
+    # Getting up needs high torque: the walking env's servo load penalty is not for this task.
+    cfg.rewards.pop("servo_load", None)
+    cfg.curriculum.pop("servo_load_weight", None)
 
     # In play mode the curriculum doesn't run, so the fall-termination disable
     # below never fires — just delete the termination outright.

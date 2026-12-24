@@ -124,6 +124,7 @@ def test_warm_start_collapses_inherited_curricula_only():
     cfg = vs.make_microduck_velstand_env_cfg()
     # body_pose_range is REPLACED by velstand's own body-control ramp (ENABLE_BODY_CONTROL)
     replaced = {"body_pose_range"} if vs.ENABLE_BODY_CONTROL else set()
+    replaced.add("servo_load_weight")  # dropped on purpose: getting up needs high torque
     for name, term in base.curriculum.items():
         if name in replaced:
             continue
