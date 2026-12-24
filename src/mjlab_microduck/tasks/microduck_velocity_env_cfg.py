@@ -17,6 +17,7 @@ gait/feet terms, curriculum-ramped action-rate smoothing), with:
 """
 
 import math
+from mjlab_microduck import layout
 from copy import deepcopy
 
 NUM_STEPS_PER_ENV = 24
@@ -927,13 +928,27 @@ def make_microduck_velocity_env_cfg(
     return cfg
 
 
+frozen_joints = [
+    "left_ankle",
+    "right_ankle",
+    "neck_pitch", 
+    "head_pitch", 
+    "head_yaw", 
+    "head_roll",
+    "mouth"
+]
+
+# Names what a run trained, e.g. velocity_xl330_8j: servo and number of driven joints.
+RUN_NAME = f"velocity_xl330_{len(layout.JOINT_NAMES) - len(frozen_joints)}j"
+
 MicroduckRlCfg = RslRlOnPolicyRunnerCfg(
     actor=RslRlModelCfg(
         hidden_dims=(512, 256, 128),
         activation="elu",
         obs_normalization=True,
         distribution_cfg={
-            "class_name": "GaussianDistribution",
+            "class_name": "mjlab_microduck.masked_gaussian:MaskedGaussian",
+            "frozen": tuple(layout.JOINT_NAMES.index(n) for n in frozen_joints),
             "init_std": 1.0,
             "std_type": "scalar",
         },
@@ -960,7 +975,7 @@ MicroduckRlCfg = RslRlOnPolicyRunnerCfg(
     ),
     wandb_project="mjlab_microduck",
     experiment_name="velocity",  # Directory name
-    run_name="velocity",  # Appended to datetime in wandb: <datetime>_velocity
+    run_name=RUN_NAME,  # Appended to datetime in wandb: <datetime>_<run_name>
     save_interval=250,
     num_steps_per_env=24,
     max_iterations=50_000,
