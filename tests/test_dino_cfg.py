@@ -27,11 +27,11 @@ def test_servo_estimate_matches_listed_specs():
     assert no_load == pytest.approx(10.47, rel=0.01)  # 100 rpm
 
 
-def test_mask_drives_eight_leg_joints_and_leaves_microduck_alone():
+def test_mask_drives_six_leg_joints_and_leaves_microduck_alone():
     cfg = dino.make_dino_rl_cfg(350)
     active = [n for i, n in enumerate(layout.JOINT_NAMES) if i not in cfg.actor.distribution_cfg["frozen"]]
-    assert len(active) == 8 and set(active) == set(dino.ACTIVE_JOINTS)
-    assert cfg.experiment_name != MicroduckRlCfg.experiment_name
+    assert len(active) == 6 and set(active) == set(dino.ACTIVE_JOINTS)
+    assert cfg.experiment_name == cfg.run_name == "dino_scs0009_6j_350g"
     assert cfg.actor.distribution_cfg is not MicroduckRlCfg.actor.distribution_cfg
 
 

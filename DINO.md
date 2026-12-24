@@ -119,6 +119,10 @@ the policy driving only the joints in `ACTIVE_JOINTS`. The others hold HOME. The
 below use 8: left/right hip yaw, hip roll, hip pitch, knee. One task per mass:
 `Mjlab-Velocity-Flat-Dino-SCS0009-{350,450,550}g`.
 
+Branch `experiment/dof-reduction-6-SCS0009` now drives 6 joints (no hip roll), so play the
+8-joint checkpoints on `experiment/dof-reduction-8-SCS0009`. New runs on the 6-joint branch
+are saved as `dino_scs0009_6j_<mass>g`; the 8-joint run has no joint count in its name.
+
 **Holding still, no policy:** knee RMS is 0.04 N·m at 350 g and 0.07 N·m at 550 g. So
 at 550 g, standing alone uses nearly all the listed continuous torque.
 

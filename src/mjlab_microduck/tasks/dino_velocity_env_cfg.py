@@ -2,7 +2,7 @@
 
 A stand-in until DINO has its own CAD: Microduck's geometry with every body's
 mass and inertia scaled to a target total, SCS0009 servos on every joint, and
-8 leg joints driven by the policy (the others held at HOME by MaskedGaussian).
+only ACTIVE_JOINTS driven by the policy (the others held at HOME by MaskedGaussian).
 One task per target mass, so train and play always agree on it. See DINO.md.
 
 The servo parameters (robot/scs0009_estimate_m1.json) are NOT measured. They
@@ -86,7 +86,7 @@ def make_dino_rl_cfg(mass_g: int):
         "init_std": 1.0,
         "std_type": "scalar",
     }
-    cfg.experiment_name = f"dino_scs0009_{mass_g}g"
+    cfg.experiment_name = f"dino_scs0009_{len(ACTIVE_JOINTS)}j_{mass_g}g"
     cfg.run_name = cfg.experiment_name
     cfg.max_iterations = 4000
     return cfg
