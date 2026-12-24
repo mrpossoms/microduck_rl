@@ -691,7 +691,8 @@ def make_microduck_velocity_env_cfg(
     # post-iter-1000 reward/episode-length decline. ang ±1.0 is the big
     # change — it makes turning learnable.
     command.ranges.lin_vel_x = (-0.4, 0.4)
-    command.ranges.lin_vel_y = (-0.3, 0.3)
+    # Six driven joints, hip roll locked: no sidestepping. Near zero keeps the input alive.
+    command.ranges.lin_vel_y = (-0.01, 0.01)
     command.ranges.ang_vel_z = (-1.0, 1.0)
     command.viz.z_offset = 0.5
     cfg.commands["twist"] = microduck_mdp.VelocityCommandCommandOnlyCfg(**vars(command))
@@ -965,7 +966,9 @@ def make_microduck_velocity_env_cfg(
 
 frozen_joints = [
     "left_ankle",
+    "left_hip_roll",
     "right_ankle",
+    "right_hip_roll",
     "neck_pitch", 
     "head_pitch", 
     "head_yaw", 
