@@ -17,6 +17,7 @@ gait/feet terms, curriculum-ramped action-rate smoothing), with:
 """
 
 import math
+from mjlab_microduck import layout
 from copy import deepcopy
 
 NUM_STEPS_PER_ENV = 24
@@ -27,18 +28,20 @@ TURN_IN_PLACE_FRACTION = 0.15
 # Symmetry
 ENABLE_SYMMETRY = False
 
+ENABLE_RANDOMIZATION = False
+
 # Domain randomization toggles
-ENABLE_COM_RANDOMIZATION = True
-ENABLE_HEAD_COM_RANDOMIZATION = True  # Randomize CoM of the head assembly bodies
+ENABLE_COM_RANDOMIZATION = True and ENABLE_RANDOMIZATION
+ENABLE_HEAD_COM_RANDOMIZATION = True and ENABLE_RANDOMIZATION  # Randomize CoM of the head assembly bodies
 ENABLE_KP_RANDOMIZATION = False # Was True
 ENABLE_KD_RANDOMIZATION = False # Was True
-ENABLE_MASS_INERTIA_RANDOMIZATION = True  # Can enable once walking is stable
-ENABLE_JOINT_FRICTION_RANDOMIZATION = True  # Scales BAM's friction budget per-env via FrictionDRBamActuator.friction_scale
+ENABLE_MASS_INERTIA_RANDOMIZATION = True and ENABLE_RANDOMIZATION  # Can enable once walking is stable
+ENABLE_JOINT_FRICTION_RANDOMIZATION = True and ENABLE_RANDOMIZATION  # Scales BAM's friction budget per-env via FrictionDRBamActuator.friction_scale
 ENABLE_JOINT_DAMPING_RANDOMIZATION = False
-ENABLE_ARMATURE_RANDOMIZATION = True  # Reflected rotor inertia (microban-style). DOES affect BAM (armature is set, not zeroed).
-ENABLE_VELOCITY_PUSHES = True  # Velocity-based pushes for robustness training
-ENABLE_IMU_ORIENTATION_RANDOMIZATION = True  # Simulates mounting errors
-ENABLE_ENCODER_BIAS = True  # Per-env joint encoder calibration offset (actor obs sees joint_pos + bias)
+ENABLE_ARMATURE_RANDOMIZATION = True and ENABLE_RANDOMIZATION  # Reflected rotor inertia (microban-style). DOES affect BAM (armature is set, not zeroed).
+ENABLE_VELOCITY_PUSHES = True and ENABLE_RANDOMIZATION  # Velocity-based pushes for robustness training
+ENABLE_IMU_ORIENTATION_RANDOMIZATION = True and ENABLE_RANDOMIZATION  # Simulates mounting errors
+ENABLE_ENCODER_BIAS = True and ENABLE_RANDOMIZATION  # Per-env joint encoder calibration offset (actor obs sees joint_pos + bias)
 ENABLE_BASE_ORIENTATION_RANDOMIZATION = False  # Randomize initial tilt to force reactive behavior
 
 # Head/body pose command tracking (replaces the old neck-offset disturbance scheme).
@@ -927,13 +930,27 @@ def make_microduck_velocity_env_cfg(
     return cfg
 
 
+frozen_joints = [
+    "left_ankle",
+    "right_ankle",
+    "neck_pitch", 
+    "head_pitch", 
+    "head_yaw", 
+    "head_roll",
+    "mouth"
+]
+
+# Names what a run trained, e.g. velocity_xl330_8j: servo and number of driven joints.
+RUN_NAME = f"velocity_xl330_{len(layout.JOINT_NAMES) - len(frozen_joints)}j"
+
 MicroduckRlCfg = RslRlOnPolicyRunnerCfg(
     actor=RslRlModelCfg(
         hidden_dims=(512, 256, 128),
         activation="elu",
         obs_normalization=True,
         distribution_cfg={
-            "class_name": "GaussianDistribution",
+            "class_name": "mjlab_microduck.masked_gaussian:MaskedGaussian",
+            "frozen": tuple(layout.JOINT_NAMES.index(n) for n in frozen_joints),
             "init_std": 1.0,
             "std_type": "scalar",
         },
@@ -960,7 +977,7 @@ MicroduckRlCfg = RslRlOnPolicyRunnerCfg(
     ),
     wandb_project="mjlab_microduck",
     experiment_name="velocity",  # Directory name
-    run_name="velocity",  # Appended to datetime in wandb: <datetime>_velocity
+    run_name=RUN_NAME,  # Appended to datetime in wandb: <datetime>_<run_name>
     save_interval=250,
     num_steps_per_env=24,
     max_iterations=50_000,
