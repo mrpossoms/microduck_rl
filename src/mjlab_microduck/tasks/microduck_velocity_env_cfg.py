@@ -29,7 +29,8 @@ ENABLE_SERVO_LOAD_PENALTY = True
 # stall at 6 V, the same ratio as the SCS0009's listed figures (0.074 / 0.226).
 SERVO_RATED_TORQUE_NM = 0.2
 # (iteration, weight): off until the gait exists, so "do nothing" does not win early.
-SERVO_LOAD_WEIGHT_STAGES = ((0, 0.0), (500, -0.01), (1000, -0.02), (1500, -0.03))
+# At -0.1 the 8-joint XL330 baseline would pay ~0.3 at iteration 2000 (action_rate: ~0.55).
+SERVO_LOAD_WEIGHT_STAGES = ((0, 0.0), (500, -0.03), (1000, -0.06), (1500, -0.1))
 
 # Fraction of envs commanded to spin on the spot (lin=0, |ang| ∈ [0.4·max, max]).
 TURN_IN_PLACE_FRACTION = 0.15
