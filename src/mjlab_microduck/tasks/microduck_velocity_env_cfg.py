@@ -940,6 +940,9 @@ frozen_joints = [
     "mouth"
 ]
 
+# Names what a run trained, e.g. velocity_xl330_8j: servo and number of driven joints.
+RUN_NAME = f"velocity_xl330_{len(layout.JOINT_NAMES) - len(frozen_joints)}j"
+
 MicroduckRlCfg = RslRlOnPolicyRunnerCfg(
     actor=RslRlModelCfg(
         hidden_dims=(512, 256, 128),
@@ -974,7 +977,7 @@ MicroduckRlCfg = RslRlOnPolicyRunnerCfg(
     ),
     wandb_project="mjlab_microduck",
     experiment_name="velocity",  # Directory name
-    run_name="velocity",  # Appended to datetime in wandb: <datetime>_velocity
+    run_name=RUN_NAME,  # Appended to datetime in wandb: <datetime>_<run_name>
     save_interval=250,
     num_steps_per_env=24,
     max_iterations=50_000,
