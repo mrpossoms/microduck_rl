@@ -18,11 +18,12 @@ always shown on the robot it was trained on. The rest (rewards, gains) is this c
     uv run scripts/thinker_runs.py train <TASK> --branch <BRANCH> -- --agent.seed 1   # extra train flags
     uv run scripts/thinker_runs.py status                  # what is training, how far, until when
     uv run scripts/thinker_runs.py logs -f
-    uv run scripts/thinker_runs.py stop
+    uv run scripts/thinker_runs.py stop [RUN]
 
-`train` uses the pushed commit of the branch you are on (or --branch): it switches thinker to it,
-does a 5-iteration smoke test, shows what will be trained and asks before starting. The run lives
-in tmux on thinker, so it survives a lost connection. MICRODUCK_* variables are passed on.
+`train` uses the pushed commit of the branch you are on (or --branch). It gives that commit its own
+folder on thinker, does a 5-iteration smoke test there, shows what will be trained and asks before
+starting. The run lives in tmux on thinker, so it survives a lost connection. MICRODUCK_* variables
+are passed on. Two runs can train at once, if the GPU has the memory; name one for `logs` or `stop`.
 
 The other commands only read from thinker. Metrics and checkpoints are cached in logs/thinker/ (git-ignored).
 Reward plots cannot tell walking from standing still: check the speed too.
@@ -41,11 +42,14 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 CACHE = REPO / "logs" / "thinker"
 REMOTE_REPO = "repos/microduck_rl"  # relative to the home directory on thinker
+REMOTE_CODE = "repos/microduck_runs"  # one git worktree per trained commit; outputs go to REMOTE_REPO/logs
+MAX_RUNS = 2
+GPU_MIB_PER_RUN = 4500  # 4096 envs take about 4100
 NUM_JOINTS = 15
 
 # Runs on thinker with its system Python, so standard library only.
 REMOTE_LIST = r'''
-import glob, json, os, re, time
+import glob, json, os, re, subprocess, time
 out = []
 for d in glob.glob("logs/rsl_rl/*/*/"):
     try:
@@ -66,73 +70,109 @@ for d in glob.glob("logs/rsl_rl/*/*/"):
         walk=bool(re.search(r"^  air_time_moving:", env, re.M)),
         shoves=bool(re.search(r"^  push_robot:", env, re.M)), dr="randomize_mass_inertia:" in env,
         age=time.time() - max(map(os.path.getmtime, events)) if events else None))
+# Which process trains which run: a run's folder is named after the time just after its process started.
+def seconds(etime):  # [[days-]hours:]minutes:seconds
+    days, _, rest = etime.rpartition("-")
+    total = 0
+    for part in rest.split(":"):
+        total = total * 60 + int(part)
+    return total + 86400 * int(days or 0)
+procs = []
+for line in subprocess.run(["ps", "-axo", "pid=,etime=,args="], capture_output=True, text=True).stdout.splitlines():
+    pid, etime, args = (line.split(None, 2) + ["", ""])[:3]
+    if re.match(r"\S*python\S* \S*/\.venv/bin/train ", args, re.I) and not args.endswith("--agent.max-iterations 5"):
+        procs.append((time.time() - seconds(etime), int(pid)))
+def started(run):
+    try:
+        return time.mktime(time.strptime(run["path"].split("/")[-1][:19], "%Y-%m-%d_%H-%M-%S"))
+    except ValueError:
+        return 0
+for run in out:
+    run["pid"] = None
+for start, pid in sorted(procs, reverse=True):
+    later = [run for run in out if run["pid"] is None and started(run) >= start - 2]
+    if later:
+        min(later, key=started)["pid"] = pid
 print(json.dumps(out))
 '''
 
-# Shared by the remote bash scripts. The pattern matches the Python process of `uv run train` only.
+# Shared by the remote bash scripts. The pattern matches the Python process of `train` only.
 REMOTE_PRELUDE = r'''
 set -u
 unset PYTHONPATH  # the SEER Robotics install on thinker sets it, with an old protobuf that breaks training
 cd "$HOME/$REPO" || exit 1
-training_pid() { pgrep -f '^[^ ]*python[^ ]* [^ ]*/\.venv/bin/train ' | head -1; }
-say_training() { echo "Training now (since $(ps -o lstart= -p "$1")): $(ps -o args= -p "$1" | sed 's/^.*\/bin\/train/train/')"; }
+training_pids() { pgrep -f '^[^ ]*[pP]ython[^ ]* [^ ]*/\.venv/bin/train '; }
+say_training() { for p in $(training_pids); do
+    echo "Training since $(ps -o lstart= -p "$p" | xargs): $(ps -o args= -p "$p" | sed 's/^.*\/bin\/train/train/')"; done; }
 UV=$(command -v uv || ls "$HOME"/.local/bin/uv "$HOME"/.cargo/bin/uv "$HOME"/.pyenv/versions/*/bin/uv 2>/dev/null | head -1)
 '''
 
-# Switch to the exact commit and smoke-test it. Leaves the smoke run in $SMOKE for REMOTE_LIST.
-REMOTE_PREPARE = REMOTE_PRELUDE + r'''
-pid=$(training_pid); [ -z "$pid" ] || { say_training "$pid"; echo "Use stop, or wait for it."; exit 1; }
-[ -n "$UV" ] || { echo "uv not found"; exit 1; }
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-    echo "Thinker's checkout has uncommitted edits. Commit, stash or discard them there first:"
-    git status --short --untracked-files=no; exit 1
+REMOTE_ROOM = r'''
+code="$HOME/$CODE/${SHA:0:8}"
+if [ "$(training_pids | wc -l)" -ge "$MAX" ]; then
+    say_training; echo "That is the most at once ($MAX). Use stop, or wait."; exit 1
 fi
-git fetch -q origin && git checkout -q "$BRANCH" && git merge -q --ff-only "origin/$BRANCH" || exit 1
-[ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "Thinker is on $(git rev-parse HEAD), not on $SHA"; exit 1; }
-echo "Thinker is on $BRANCH, $(git log -1 --format='%h %s')"
+free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1)
+[ "$free" -ge "$MIB" ] || { say_training; echo "Only $free MiB of GPU memory is free; a run needs $MIB."; exit 1; }
+'''
+
+# Give the commit its own folder and smoke-test it. Leaves the smoke run in $SMOKE for REMOTE_LIST.
+REMOTE_PREPARE = REMOTE_PRELUDE + REMOTE_ROOM + r'''
+[ -n "$UV" ] || { echo "uv not found"; exit 1; }
+say_training
+git fetch -q origin "$BRANCH" && git worktree prune || exit 1
+# Folders unused for a day. Without --force, git keeps any with edits or new files in them.
+for old in $(find "$HOME/$CODE" -mindepth 1 -maxdepth 1 -type d -mtime +0 2>/dev/null); do
+    [ "$old" = "$code" ] || pgrep -f "$old/.venv/bin/train" > /dev/null || git worktree remove "$old"
+done
+[ -d "$code" ] || git worktree add -q --detach "$code" "$SHA" || exit 1
+touch "$code"; cd "$code" || exit 1
+if [ "$(git rev-parse HEAD)" != "$SHA" ] || [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    echo "$code on thinker was changed by hand; nothing started."; exit 1
+fi
+echo "Code: $code, $(git log -1 --format='%h %s')"
+"$UV" run -q true || exit 1  # installs what this commit needs
 [ -n "$SMOKE" ] || exit 0
 rm -rf "$SMOKE" && mkdir -p "$SMOKE" || exit 1
 echo "Smoke test (5 iterations)..."
-"$UV" run true || exit 1  # installs what this commit needs
-if ! (cd "$SMOKE" && "$HOME/$REPO/.venv/bin/train" "$TASK" "$@" --env.scene.num-envs 64 --agent.max-iterations 5 > smoke.log 2>&1); then
+if ! (cd "$SMOKE" && "$code/.venv/bin/train" "$TASK" "$@" --env.scene.num-envs 64 --agent.max-iterations 5 > smoke.log 2>&1); then
     tail -25 "$SMOKE/smoke.log"; echo "Smoke test failed; nothing started."; exit 1
 fi
 '''
 
-REMOTE_START = REMOTE_PRELUDE + r'''
-pid=$(training_pid); [ -z "$pid" ] || { say_training "$pid"; exit 1; }
-[ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "Thinker's checkout changed meanwhile; nothing started."; exit 1; }
+# Runs the commit's own code, from the main folder so that every run ends up in its logs/.
+REMOTE_START = REMOTE_PRELUDE + REMOTE_ROOM + r'''
+[ "$(git -C "$code" rev-parse HEAD)" = "$SHA" ] || { echo "$code changed meanwhile; nothing started."; exit 1; }
 mkdir -p logs/train; name="train-$(date +%Y%m%d-%H%M%S)"; log="logs/train/$name.log"
 { echo "# $BRANCH $SHA"; printf '# '; printf '%q ' "$@"; echo; } > "$log"
 job="env -u PYTHONPATH"
 for v in $(compgen -e | grep -E '^(MICRODUCK_|WANDB_MODE$)'); do job+=" $v=$(printf %q "${!v}")"; done
-job+=" $(printf %q "$UV") run train$(printf ' %q' "$@") 2>&1 | tee -a $log"
+job+=" $(printf %q "$code/.venv/bin/train")$(printf ' %q' "$@") 2>&1 | tee -a $log"
+before=$(training_pids)
+new_pid() { training_pids | grep -vxF "${before:-none}" | head -1; }
 tmux new-session -d -s "$name" -c "$PWD" "bash -c $(printf %q "$job")" || exit 1
-for _ in $(seq 30); do pid=$(training_pid); [ -z "$pid" ] || break; sleep 1; done
+for _ in $(seq 30); do [ -z "$(new_pid)" ] || break; sleep 1; done
 sleep 5
-[ -n "$(training_pid)" ] || { tail -20 "$log"; echo "It did not start."; exit 1; }
+[ -n "$(new_pid)" ] || { tail -20 "$log"; echo "It did not start."; exit 1; }
 echo "Started in tmux session $name. On thinker: tmux attach -t $name"
 '''
 
 REMOTE_STATUS = REMOTE_PRELUDE + r'''
-echo "Checkout: $(git branch --show-current), $(git log -1 --format='%h %s')"
-[ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "Uncommitted edits:"; git status --short --untracked-files=no; }
 echo "GPU: $(nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader | sed 's/$/ C/')"
-pid=$(training_pid); if [ -n "$pid" ]; then say_training "$pid"; else echo "Nothing is training."; fi
+say_training
 '''
 
 REMOTE_STOP = REMOTE_PRELUDE + r'''
-pid=$(training_pid); [ -n "$pid" ] || { echo "Nothing is training."; exit 1; }
-[ "$DO" = yes ] || { say_training "$pid"; echo "pid $pid"; exit 0; }
-[ "$pid" = "$PID" ] || { echo "Another run started meanwhile; nothing stopped."; exit 1; }
-kill -INT "$pid"
-for _ in $(seq 30); do kill -0 "$pid" 2>/dev/null || { echo "Stopped."; exit 0; }; sleep 1; done
-echo "Still running after 30 s. On thinker: kill $pid"; exit 1
+training_pids | grep -qx "$PID" || { echo "It is no longer training."; exit 1; }
+kill -INT "$PID"
+for _ in $(seq 30); do kill -0 "$PID" 2>/dev/null || { echo "Stopped."; exit 0; }; sleep 1; done
+echo "Still running after 30 s. On thinker: kill $PID"; exit 1
 '''
 
 REMOTE_LOGS = REMOTE_PRELUDE + r'''
-log=$(ls -t logs/train/*.log 2>/dev/null | head -1)
-[ -n "$log" ] || { echo "No logs yet: only runs started with this script have one."; exit 1; }
+if [ -n "$RUN" ]; then log=$(grep -lF "Logging experiment in directory: $RUN" logs/train/*.log 2>/dev/null | head -1)
+else log=$(ls -t logs/train/*.log 2>/dev/null | head -1); fi
+[ -n "$log" ] || { echo "No log: only runs started with this script have one."; exit 1; }
 echo "$log"; exec tail -n "$LINES_" $FOLLOW "$log"
 '''
 
@@ -173,7 +213,7 @@ def get_runs(host, where=REMOTE_REPO):
         x["n"], x["name"] = i, x["path"].split("/")[-1]
         x["servo"] = servo = Path(x["json"]).stem.split("_")[0] if x["json"] not in (None, "null") else x["motor"]
         x["what"] = f"{servo} {NUM_JOINTS - len(x['frozen'])}j" + (" +load" if x["load"] else "") + (" +walk" if x["walk"] else "")
-        x["active"] = x["age"] is not None and x["age"] < 120
+        x["active"] = x["pid"] is not None
     return runs
 
 
@@ -438,6 +478,7 @@ def train(host, task, branch, envs, iters, smoke, yes, extra):
     env = {k: v for k, v in os.environ.items() if k.startswith("MICRODUCK_") and k != "MICRODUCK_TRAIN_HOST"}
     env["WANDB_MODE"] = os.environ.get("WANDB_MODE", "offline")  # without a login, wandb would wait for an answer
     where = f"/tmp/thinker_smoke_{sha[:8]}"
+    env |= {"CODE": REMOTE_CODE, "MAX": MAX_RUNS, "MIB": GPU_MIB_PER_RUN}
     if remote(host, REMOTE_PREPARE, *extra, BRANCH=branch, SHA=sha, TASK=task, SMOKE=where if smoke else "", **env).returncode:
         sys.exit(1)
     print(f"\n  task    {task}\n  branch  {branch} ({sha[:8]})")
@@ -446,7 +487,7 @@ def train(host, task, branch, envs, iters, smoke, yes, extra):
         print(f"  robot   {x['what']}\n  random. {'on' if x['dr'] else 'OFF'}, shoves {'on' if x['shoves'] else 'off'}"
               f"\n  saved   {x['path'].split('/')[-2]}/<date>_{x['name'].split('_', 2)[2]}")
     print(f"  size    {envs} envs, {iters} iterations")
-    for name, value in ({k: v for k, v in env.items() if k != "WANDB_MODE"} | ({"extra": shlex.join(extra)} if extra else {})).items():
+    for name, value in ({k: v for k, v in env.items() if k.startswith("MICRODUCK_")} | ({"extra": shlex.join(extra)} if extra else {})).items():
         print(f"  {name}  {value}")
     confirm("\nStart?", yes)
     flags = [task, *extra, "--env.scene.num-envs", str(envs), "--agent.max-iterations", str(iters)]
@@ -457,38 +498,50 @@ def status(host):
     r = remote(host, REMOTE_STATUS, capture=True)
     if r.returncode:
         raise ConnectionError(r.stderr.strip() or r.stdout.strip())
-    print(r.stdout.strip())
-    if "Training now" not in r.stdout:
-        return
+    gpu, *training = r.stdout.strip().splitlines()
+    print(gpu)
+    if not training:
+        return print("Nothing is training.")
     active = [x for x in get_runs(host) if x["active"]]
-    if not active:
-        return print("No metrics yet: still starting up.")
+    for run in active:
+        print(f"\nRun {run['n']}: {run['name']} ({run['what']}, {run['envs']} envs)\n  {progress(host, run)}")
+    if len(active) < len(training):
+        print("\nStill starting up, or a smoke test:", *training, sep="\n  ")
+
+
+def progress(host, run):
     from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
-    run = active[-1]
     acc = EventAccumulator(str(fetch(host, run)), size_guidance={"scalars": 0})
     acc.Reload()
-    print(f"Run {run['n']}: {run['name']} ({run['what']}, {run['envs']} envs)")
     if "Train/mean_reward" not in acc.Tags()["scalars"]:
-        return print("No finished iteration yet.")
+        return "No finished iteration yet."
     e = acc.Scalars("Train/mean_reward")[-100:]
     it, total = e[-1].step, run["max_iter"]
     line = f"Iteration {it} of {total}, last checkpoint {run['last']}"
     if len(e) > 1 and total:
         pace = (e[-1].wall_time - e[0].wall_time) / max(e[-1].step - e[0].step, 1)
         line += f", {pace:.1f} s each, done around {time.strftime('%a %H:%M', time.localtime(e[-1].wall_time + pace * (total - it)))}"
-    print(line)
+    return line
 
 
-def stop(host, yes):
-    r = remote(host, REMOTE_STOP, capture=True, DO="no")
-    if r.returncode:
-        sys.exit(r.stderr.strip() or r.stdout.strip())
-    found, pid = r.stdout.strip().rsplit("\npid ", 1)
-    print(found)
-    print("Only what is in the last saved checkpoint is kept.")
+def stop(host, wanted, yes):
+    active = [x for x in get_runs(host) if x["active"]]
+    if not active:
+        sys.exit("Nothing is training.")
+    if wanted:
+        active = select(active, [wanted])
+    if len(active) > 1:
+        sys.exit("Which one? " + ", ".join(f"{x['n']} ({x['name']})" for x in active))
+    run = active[0]
+    print(f"Run {run['n']}: {run['name']} ({run['what']}). Only its last saved checkpoint ({run['last']}) is kept.")
     confirm("Stop it?", yes)
-    sys.exit(remote(host, REMOTE_STOP, DO="yes", PID=pid).returncode)
+    sys.exit(remote(host, REMOTE_STOP, PID=run["pid"]).returncode)
+
+
+def logs(host, wanted, lines, follow):
+    run = select(get_runs(host), [wanted])[0]["path"] if wanted else ""
+    sys.exit(remote(host, REMOTE_LOGS, RUN=run, LINES_=lines, FOLLOW="-f" if follow else "").returncode)
 
 
 def main():
@@ -520,9 +573,11 @@ def main():
     t.add_argument("--no-smoke", action="store_true", help="skip the 5-iteration test")
     t.add_argument("--yes", action="store_true", help="do not ask")
     sub.add_parser("status", help="what is training, and how far it is")
-    t = sub.add_parser("stop", help="stop the current training")
+    t = sub.add_parser("stop", help="stop a training run")
+    t.add_argument("run", nargs="?", help="number or part of the name; needed when two are training")
     t.add_argument("--yes", action="store_true", help="do not ask")
-    t = sub.add_parser("logs", help="output of the last run started with `train`")
+    t = sub.add_parser("logs", help="output of a run started with `train`")
+    t.add_argument("run", nargs="?", help="number or part of the name; default: the last one started")
     t.add_argument("-f", "--follow", action="store_true")
     t.add_argument("-n", type=int, default=40, help="lines to show")
     argv = sys.argv[1:]
@@ -538,9 +593,9 @@ def main():
         if a.cmd == "status":
             return status(a.host)
         if a.cmd == "stop":
-            return stop(a.host, a.yes)
+            return stop(a.host, a.run, a.yes)
         if a.cmd == "logs":
-            sys.exit(remote(a.host, REMOTE_LOGS, LINES_=a.n, FOLLOW="-f" if a.follow else "").returncode)
+            return logs(a.host, a.run, a.n, a.follow)
         if a.cmd == "play":
             return play(a.host, a.run, a.iter, a.task, a.num_envs, a.viewer, not a.no_shoves)
         if a.watch is not None and a.watch < 5:
