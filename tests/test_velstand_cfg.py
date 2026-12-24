@@ -120,7 +120,7 @@ def test_impact_thresholds_spare_quasi_static_pushoff():
 def test_warm_start_collapses_inherited_curricula_only():
     if not vs.WARM_START:
         pytest.skip("warm start disabled")
-    base = make_microduck_velocity_env_cfg()
+    base = make_microduck_velocity_env_cfg(walk_rewards=False)
     cfg = vs.make_microduck_velstand_env_cfg()
     # body_pose_range is REPLACED by velstand's own body-control ramp (ENABLE_BODY_CONTROL)
     replaced = {"body_pose_range"} if vs.ENABLE_BODY_CONTROL else set()
@@ -480,7 +480,7 @@ def test_yaw_fix_wired():
         return
     cfg = vs.make_microduck_velstand_env_cfg()
     # stock term untouched (its far-error gradient is what run sape62zb lost), fine term added
-    base = make_microduck_velocity_env_cfg()
+    base = make_microduck_velocity_env_cfg(walk_rewards=False)
     assert cfg.rewards["track_angular_velocity"].func is base.rewards["track_angular_velocity"].func
     assert cfg.rewards["track_angular_velocity"].params["std"] == base.rewards["track_angular_velocity"].params["std"]
     f = cfg.rewards["track_yaw_fine"]

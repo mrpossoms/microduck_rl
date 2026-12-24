@@ -627,7 +627,8 @@ def _add_body_control(cfg: ManagerBasedRlEnvCfg, play: bool) -> None:
 
 def make_microduck_velstand_env_cfg(play: bool = False, rough: bool = False) -> ManagerBasedRlEnvCfg:
     # Walk layer: the PROVEN velocity recipe, verbatim.
-    cfg = make_microduck_velocity_env_cfg(play=play, rough=rough)
+    # walk_rewards=False: the deployed walk it warm-starts from was trained on the stock terms.
+    cfg = make_microduck_velocity_env_cfg(play=play, rough=rough, walk_rewards=False)
 
     # In play mode the curriculum doesn't run, so the fall-termination disable
     # below never fires — just delete the termination outright.

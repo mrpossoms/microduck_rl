@@ -63,6 +63,7 @@ for d in glob.glob("logs/rsl_rl/*/*/"):
         terrain=find(r"terrain_type: (\w+)", env),
         motor=find(r"motor_name: (\w+)", env), json=find(r"json_path: (\S+)", env),
         envs=find(r"num_envs: (\d+)", env), load=bool(re.search(r"^  servo_load:", env, re.M)),
+        walk=bool(re.search(r"^  air_time_moving:", env, re.M)),
         shoves=bool(re.search(r"^  push_robot:", env, re.M)), dr="randomize_mass_inertia:" in env,
         age=time.time() - max(map(os.path.getmtime, events)) if events else None))
 print(json.dumps(out))
@@ -171,7 +172,7 @@ def get_runs(host, where=REMOTE_REPO):
     for i, x in enumerate(runs, 1):
         x["n"], x["name"] = i, x["path"].split("/")[-1]
         x["servo"] = servo = Path(x["json"]).stem.split("_")[0] if x["json"] not in (None, "null") else x["motor"]
-        x["what"] = f"{servo} {NUM_JOINTS - len(x['frozen'])}j" + (" +load" if x["load"] else "")
+        x["what"] = f"{servo} {NUM_JOINTS - len(x['frozen'])}j" + (" +load" if x["load"] else "") + (" +walk" if x["walk"] else "")
         x["active"] = x["age"] is not None and x["age"] < 120
     return runs
 
@@ -232,6 +233,10 @@ def load(host, runs, window, readers):
             (x, fell), (_, timeout) = t["Episode_Termination/fell_over"], t["Episode_Termination/time_out"]
             n = min(len(fell), len(timeout))
             t["fall"] = x[:n], 100 * fell[:n] / np.maximum(fell[:n] + timeout[:n], 1e-9)
+        if "Episode_Reward/air_time_moving" in t:  # one stepping reward, moved from one term to the other
+            (x, still), (_, moving) = t["Episode_Reward/air_time"], t["Episode_Reward/air_time_moving"]
+            n = min(len(still), len(moving))
+            t["Episode_Reward/air_time"] = x[:n], still[:n] + moving[:n]
         if "Train/mean_reward" in t:
             data[r["name"]] = t
         else:

@@ -22,6 +22,15 @@ from copy import deepcopy
 
 NUM_STEPS_PER_ENV = 24
 
+# Walk rewards: score the velocity averaged over about a stride instead of the instantaneous one,
+# and pay for lifting a foot only in proportion to the commanded motion achieved. With the stock
+# terms the wobble of walking cost more than its better tracking earned: told to go 0.4 m/s, the
+# 8-joint baseline scored 7.9/s walking and 7.5/s standing still.
+ENABLE_WALK_REWARDS = True
+WALK_REWARD_TAU_S = 0.5  # a stride takes ~0.4 s
+# (iteration, share of the air time reward that depends on progress): learn to step first.
+AIR_TIME_MOVING_STAGES = ((0, 0.0), (500, 0.5), (1000, 1.0))
+
 # Fraction of envs commanded to spin on the spot (lin=0, |ang| ∈ [0.4·max, max]).
 TURN_IN_PLACE_FRACTION = 0.15
 
@@ -197,6 +206,7 @@ def _soften_terrain_contacts(spec: _mujoco.MjSpec) -> None:
 def make_microduck_velocity_env_cfg(
     play: bool = False,
     rough: bool = False,
+    walk_rewards: bool = ENABLE_WALK_REWARDS,
 ) -> ManagerBasedRlEnvCfg:
     """Create Microduck velocity tracking environment configuration."""
 
@@ -353,6 +363,31 @@ def make_microduck_velocity_env_cfg(
     cfg.rewards["track_linear_velocity"].params["std"] = math.sqrt(0.1)
     cfg.rewards["track_angular_velocity"].weight = 2.0
     cfg.rewards["track_angular_velocity"].params["std"] = math.sqrt(0.5)
+
+    if walk_rewards:
+        for name, func in (
+            ("track_linear_velocity", microduck_mdp.track_mean_linear_velocity),
+            ("track_angular_velocity", microduck_mdp.track_mean_yaw_rate),
+        ):
+            cfg.rewards[name].func = func
+            cfg.rewards[name].params["tau_s"] = WALK_REWARD_TAU_S
+        air_time = cfg.rewards["air_time"]
+        cfg.rewards["air_time_moving"] = RewardTermCfg(
+            func=microduck_mdp.feet_air_time_moving,
+            weight=0.0,
+            params={**air_time.params, "tau_s": WALK_REWARD_TAU_S},
+        )
+        for name, share in (("air_time", lambda s: 1.0 - s), ("air_time_moving", lambda s: s)):
+            cfg.curriculum[f"{name}_weight"] = CurriculumTermCfg(
+                func=microduck_mdp.reward_weight,
+                params={
+                    "reward_name": name,
+                    "weight_stages": [
+                        {"step": it * NUM_STEPS_PER_ENV, "weight": air_time.weight * share(s)}
+                        for it, s in AIR_TIME_MOVING_STAGES
+                    ],
+                },
+            )
 
     # Action smoothness: stage-0 value; the action_rate_weight curriculum below
     # ramps it -0.1 → -1.0 by iter 1500.
@@ -938,8 +973,8 @@ frozen_joints = [
     "mouth"
 ]
 
-# Names what a run trained, e.g. velocity_xl330_8j: servo and number of driven joints.
-RUN_NAME = f"velocity_xl330_{len(layout.JOINT_NAMES) - len(frozen_joints)}j"
+# Names what a run trained, e.g. velocity_xl330_8j_walk: servo, driven joints, walk rewards on.
+RUN_NAME = f"velocity_xl330_{len(layout.JOINT_NAMES) - len(frozen_joints)}j" + ("_walk" if ENABLE_WALK_REWARDS else "")
 
 MicroduckRlCfg = RslRlOnPolicyRunnerCfg(
     actor=RslRlModelCfg(

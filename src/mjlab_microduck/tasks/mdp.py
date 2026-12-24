@@ -17,6 +17,7 @@ from mjlab.managers.reward_manager import RewardManager as _RewardManager
 from mjlab.entity import Entity
 from mjlab.tasks.velocity.mdp.velocity_command import UniformVelocityCommand, UniformVelocityCommandCfg
 from mjlab.tasks.velocity.mdp import observations as _velocity_obs
+from mjlab.tasks.velocity.mdp.rewards import feet_air_time as _feet_air_time
 from mjlab.managers.command_manager import CommandTerm
 from mjlab.managers import CommandTermCfg, RewardTermCfg
 from mjlab.managers.event_manager import requires_model_fields
@@ -5821,6 +5822,80 @@ def foot_height_safe(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Tensor:
 def foot_air_time_safe(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Tensor:
     """NaN-safe `foot_air_time` (see note above)."""
     return _finite(_velocity_obs.foot_air_time(env, sensor_name))
+
+
+class _MeanBaseVelocity:
+    """Base for rewards on the base velocity averaged (EMA) over ``tau_s``: body-frame [vx, vy, wz].
+
+    A walking robot sways and yaws at the stride frequency. Scoring the instantaneous
+    velocity charges for that, which no gait can avoid, so standing still wins. The
+    average keeps only the net motion, i.e. what the command asks for.
+    """
+
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
+        self._asset: Entity = env.scene[cfg.params.get("asset_cfg", _DEFAULT_ASSET_CFG).name]
+        self._mean = torch.zeros(env.num_envs, 3, device=env.device)
+
+    def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+        self._mean[slice(None) if env_ids is None else env_ids] = 0.0
+
+    def _update(self, env: ManagerBasedRlEnv, tau_s: float) -> torch.Tensor:
+        data = self._asset.data
+        vel = torch.cat([data.root_link_lin_vel_b[:, :2], data.root_link_ang_vel_b[:, 2:3]], dim=1)
+        vel = torch.nan_to_num(vel, nan=0.0, posinf=0.0, neginf=0.0)
+        self._mean += min(1.0, float(env.step_dt) / max(tau_s, 1e-6)) * (vel - self._mean)
+        return self._mean
+
+
+class track_mean_linear_velocity(_MeanBaseVelocity):
+    """mjlab's track_linear_velocity with the horizontal velocity averaged over ``tau_s``."""
+
+    def __call__(self, env, std: float, command_name: str, tau_s: float, asset_cfg=_DEFAULT_ASSET_CFG) -> torch.Tensor:
+        command = env.command_manager.get_command(command_name)
+        error = torch.sum(torch.square(command[:, :2] - self._update(env, tau_s)[:, :2]), dim=1)
+        error = error + torch.square(self._asset.data.root_link_lin_vel_b[:, 2])
+        return torch.exp(-error / std**2)
+
+
+class track_mean_yaw_rate(_MeanBaseVelocity):
+    """Yaw rate averaged over ``tau_s`` against the command.
+
+    Unlike mjlab's track_angular_velocity it ignores roll and pitch rates: the
+    ``body_ang_vel`` and ``upright`` terms already price those.
+    """
+
+    def __call__(self, env, std: float, command_name: str, tau_s: float, asset_cfg=_DEFAULT_ASSET_CFG) -> torch.Tensor:
+        command = env.command_manager.get_command(command_name)
+        return torch.exp(-torch.square(command[:, 2] - self._update(env, tau_s)[:, 2]) / std**2)
+
+
+class feet_air_time_moving(_MeanBaseVelocity):
+    """mjlab's feet_air_time, paid in proportion to how much of the commanded motion is achieved.
+
+    Stepping on the spot, or the wrong way, pays nothing. Progress is the averaged
+    velocity projected on the command, clamped to [0, 1]; ``yaw_scale_m`` weighs
+    turning against translation (1 rad/s counts as this many m/s).
+    """
+
+    def __call__(
+        self,
+        env,
+        sensor_name: str,
+        command_name: str,
+        tau_s: float,
+        threshold_min: float,
+        threshold_max: float,
+        command_threshold: float,
+        yaw_scale_m: float = 0.3,
+        asset_cfg=_DEFAULT_ASSET_CFG,
+    ) -> torch.Tensor:
+        scale = torch.tensor([1.0, 1.0, yaw_scale_m], device=env.device)
+        command = env.command_manager.get_command(command_name)[:, :3] * scale
+        mean = self._update(env, tau_s) * scale
+        progress = (torch.sum(command * mean, dim=1) / torch.sum(command**2, dim=1).clamp(min=0.05**2)).clamp(0.0, 1.0)
+        return progress * _feet_air_time(
+            env, sensor_name, threshold_min, threshold_max, command_name, command_threshold
+        )
 
 
 def head_pose_bias_penalty(
