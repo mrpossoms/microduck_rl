@@ -36,8 +36,9 @@ def joint_motor_names(
     default_motor: str,
     per_joint_motors: Sequence[tuple[str, str]],
 ) -> list[str]:
-    """Bundled BAM motor of each joint: ``default_motor`` unless a
-    ``(joint_name_regex, motor)`` entry fully matches its name (last one wins)."""
+    """BAM motor of each joint: ``default_motor`` unless a ``(joint_name_regex, motor)``
+    entry fully matches its name (last one wins). A motor is a bundled name or the path
+    of a parameter file (``.json``, same model variant)."""
     names = []
     for joint in joint_names:
         motor = default_motor
@@ -69,7 +70,8 @@ def resolve_joint_models(
         models[default_motor] = default_model
     for name in motor_names:
         if name not in models:
-            models[name] = load_model(motor_name=name, model=variant)
+            custom = name.endswith(".json")
+            models[name] = load_model(name) if custom else load_model(motor_name=name, model=variant)
 
     classes = {type(m.actuator) for m in models.values()}
     carriers = [

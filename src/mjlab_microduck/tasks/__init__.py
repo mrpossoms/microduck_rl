@@ -292,3 +292,14 @@ for _task_id, _make_cfg, _kw, _rl_cfg, _robot_cfg in _BACKLASH_TASKS:
         rl_cfg=_rl_cfg,
         runner_cls=MicroduckOnPolicyRunner,
     )
+
+# Cost study: SCS0009 servos on the lightly loaded leg joints (DINO.md).
+from .mixed_servo_velocity_env_cfg import MixedServoRlCfg, make_mixed_servo_velocity_env_cfg  # noqa: E402
+
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-Mixed-Servo",
+    env_cfg=make_mixed_servo_velocity_env_cfg(),
+    play_env_cfg=make_mixed_servo_velocity_env_cfg(play=True),
+    rl_cfg=MixedServoRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)

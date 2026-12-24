@@ -27,6 +27,7 @@ torque equation and friction budget already broadcast over ``(N, J)``.
 from __future__ import annotations
 
 import dataclasses
+import re
 from dataclasses import dataclass
 
 import torch
@@ -90,6 +91,13 @@ class FrictionDRBamActuator(BamActuator):
             self._joint_models,
             lambda v: torch.tensor(v, dtype=torch.float32, device=device),
         )
+        if self.cfg.per_joint_kp:
+            gains = [
+                next((kp for pattern, kp in reversed(self.cfg.per_joint_kp) if re.fullmatch(pattern, name)), self._base_kp)
+                for name in self._target_names
+            ]
+            # (J,), which broadcasts with the (N, 1) kp_scale wherever the scalar did.
+            self._base_kp = torch.tensor(gains, dtype=torch.float32, device=device)
         print(
             "[FrictionDRBamActuator] per-joint servo models: "
             + bam_servos.describe(self._target_names, self._joint_motor_names)
@@ -139,6 +147,9 @@ class FrictionDRBamActuatorCfg(BamActuatorCfg):
     """
 
     per_joint_motors: tuple[tuple[str, str], ...] = ()
+    # ((joint_name_regex, kp_fw), ...) for servos needing another gain than ``kp_fw``.
+    # Only with per_joint_motors.
+    per_joint_kp: tuple[tuple[str, float], ...] = ()
 
     def build(self, entity, target_ids, target_names) -> FrictionDRBamActuator:
         return FrictionDRBamActuator(self, entity, target_ids, target_names)
