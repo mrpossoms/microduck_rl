@@ -24,7 +24,7 @@ from mjlab_microduck.tasks.microduck_velocity_env_cfg import MicroduckRlCfg, mak
 
 DINO_MASSES_G = (350, 450, 550)
 
-ACTIVE_JOINTS = tuple(f"{side}_{j}" for side in ("left", "right") for j in ("hip_yaw", "hip_roll", "hip_pitch", "knee"))
+ACTIVE_JOINTS = tuple(f"{side}_{j}" for side in ("left", "right") for j in ("hip_yaw", "hip_pitch", "knee"))
 FROZEN_JOINTS = tuple(n for n in layout.JOINT_NAMES if n not in ACTIVE_JOINTS)
 
 SCS0009_JSON = Path(__file__).resolve().parents[1] / "robot" / "scs0009_estimate_m1.json"
