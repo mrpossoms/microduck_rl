@@ -1,4 +1,4 @@
-"""List the training runs on thinker, plot them against each other, and watch their policies.
+"""Train on thinker, and list, plot and play the runs there.
 
     export MICRODUCK_TRAIN_HOST=user@address        # default: thinker
 
@@ -14,7 +14,17 @@
 `play` takes the task and the locked joints from the run's saved settings, so a policy is
 always shown on the robot it was trained on. The rest (rewards, gains) is this checkout's.
 
-Only reads from thinker. Metrics and checkpoints are cached in logs/thinker/ (git-ignored).
+    uv run scripts/thinker_runs.py train Mjlab-Velocity-Flat-MicroDuck --iters 3000
+    uv run scripts/thinker_runs.py train <TASK> --branch <BRANCH> -- --agent.seed 1   # extra train flags
+    uv run scripts/thinker_runs.py status                  # what is training, how far, until when
+    uv run scripts/thinker_runs.py logs -f
+    uv run scripts/thinker_runs.py stop
+
+`train` uses the pushed commit of the branch you are on (or --branch): it switches thinker to it,
+does a 5-iteration smoke test, shows what will be trained and asks before starting. The run lives
+in tmux on thinker, so it survives a lost connection. MICRODUCK_* variables are passed on.
+
+The other commands only read from thinker. Metrics and checkpoints are cached in logs/thinker/ (git-ignored).
 Reward plots cannot tell walking from standing still: check the speed too.
 """
 
@@ -22,6 +32,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -48,12 +59,80 @@ for d in glob.glob("logs/rsl_rl/*/*/"):
     out.append(dict(
         path=d.rstrip("/"), its=sorted(its), last=max(its, default=None),
         frozen=[int(j) for j in re.findall(r"- (\d+)", frozen[1])] if frozen else [],
+        max_iter=int(find(r"(?m)^max_iterations: (\d+)", agent) or 0),
         terrain=find(r"terrain_type: (\w+)", env),
         motor=find(r"motor_name: (\w+)", env), json=find(r"json_path: (\S+)", env),
         envs=find(r"num_envs: (\d+)", env), load=bool(re.search(r"^  servo_load:", env, re.M)),
         shoves=bool(re.search(r"^  push_robot:", env, re.M)), dr="randomize_mass_inertia:" in env,
         age=time.time() - max(map(os.path.getmtime, events)) if events else None))
 print(json.dumps(out))
+'''
+
+# Shared by the remote bash scripts. The pattern matches the Python process of `uv run train` only.
+REMOTE_PRELUDE = r'''
+set -u
+unset PYTHONPATH  # the SEER Robotics install on thinker sets it, with an old protobuf that breaks training
+cd "$HOME/$REPO" || exit 1
+training_pid() { pgrep -f '^[^ ]*python[^ ]* [^ ]*/\.venv/bin/train ' | head -1; }
+say_training() { echo "Training now (since $(ps -o lstart= -p "$1")): $(ps -o args= -p "$1" | sed 's/^.*\/bin\/train/train/')"; }
+UV=$(command -v uv || ls "$HOME"/.local/bin/uv "$HOME"/.cargo/bin/uv "$HOME"/.pyenv/versions/*/bin/uv 2>/dev/null | head -1)
+'''
+
+# Switch to the exact commit and smoke-test it. Leaves the smoke run in $SMOKE for REMOTE_LIST.
+REMOTE_PREPARE = REMOTE_PRELUDE + r'''
+pid=$(training_pid); [ -z "$pid" ] || { say_training "$pid"; echo "Use stop, or wait for it."; exit 1; }
+[ -n "$UV" ] || { echo "uv not found"; exit 1; }
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    echo "Thinker's checkout has uncommitted edits. Commit, stash or discard them there first:"
+    git status --short --untracked-files=no; exit 1
+fi
+git fetch -q origin && git checkout -q "$BRANCH" && git merge -q --ff-only "origin/$BRANCH" || exit 1
+[ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "Thinker is on $(git rev-parse HEAD), not on $SHA"; exit 1; }
+echo "Thinker is on $BRANCH, $(git log -1 --format='%h %s')"
+[ -n "$SMOKE" ] || exit 0
+rm -rf "$SMOKE" && mkdir -p "$SMOKE" || exit 1
+echo "Smoke test (5 iterations)..."
+"$UV" run true || exit 1  # installs what this commit needs
+if ! (cd "$SMOKE" && "$HOME/$REPO/.venv/bin/train" "$TASK" "$@" --env.scene.num-envs 64 --agent.max-iterations 5 > smoke.log 2>&1); then
+    tail -25 "$SMOKE/smoke.log"; echo "Smoke test failed; nothing started."; exit 1
+fi
+'''
+
+REMOTE_START = REMOTE_PRELUDE + r'''
+pid=$(training_pid); [ -z "$pid" ] || { say_training "$pid"; exit 1; }
+[ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "Thinker's checkout changed meanwhile; nothing started."; exit 1; }
+mkdir -p logs/train; name="train-$(date +%Y%m%d-%H%M%S)"; log="logs/train/$name.log"
+{ echo "# $BRANCH $SHA"; printf '# '; printf '%q ' "$@"; echo; } > "$log"
+job="env -u PYTHONPATH"
+for v in $(compgen -e | grep -E '^(MICRODUCK_|WANDB_MODE$)'); do job+=" $v=$(printf %q "${!v}")"; done
+job+=" $(printf %q "$UV") run train$(printf ' %q' "$@") 2>&1 | tee -a $log"
+tmux new-session -d -s "$name" -c "$PWD" "bash -c $(printf %q "$job")" || exit 1
+for _ in $(seq 30); do pid=$(training_pid); [ -z "$pid" ] || break; sleep 1; done
+sleep 5
+[ -n "$(training_pid)" ] || { tail -20 "$log"; echo "It did not start."; exit 1; }
+echo "Started in tmux session $name. On thinker: tmux attach -t $name"
+'''
+
+REMOTE_STATUS = REMOTE_PRELUDE + r'''
+echo "Checkout: $(git branch --show-current), $(git log -1 --format='%h %s')"
+[ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "Uncommitted edits:"; git status --short --untracked-files=no; }
+echo "GPU: $(nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader | sed 's/$/ C/')"
+pid=$(training_pid); if [ -n "$pid" ]; then say_training "$pid"; else echo "Nothing is training."; fi
+'''
+
+REMOTE_STOP = REMOTE_PRELUDE + r'''
+pid=$(training_pid); [ -n "$pid" ] || { echo "Nothing is training."; exit 1; }
+[ "$DO" = yes ] || { say_training "$pid"; echo "pid $pid"; exit 0; }
+[ "$pid" = "$PID" ] || { echo "Another run started meanwhile; nothing stopped."; exit 1; }
+kill -INT "$pid"
+for _ in $(seq 30); do kill -0 "$pid" 2>/dev/null || { echo "Stopped."; exit 0; }; sleep 1; done
+echo "Still running after 30 s. On thinker: kill $pid"; exit 1
+'''
+
+REMOTE_LOGS = REMOTE_PRELUDE + r'''
+log=$(ls -t logs/train/*.log 2>/dev/null | head -1)
+[ -n "$log" ] || { echo "No logs yet: only runs started with this script have one."; exit 1; }
+echo "$log"; exec tail -n "$LINES_" $FOLLOW "$log"
 '''
 
 COLORS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647")
@@ -74,8 +153,17 @@ def ssh_command():
     return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "HostKeyAlias=thinker"]
 
 
-def get_runs(host):
-    r = subprocess.run([*ssh_command(), host, f"cd {REMOTE_REPO} && python3 -I -"],
+def remote(host, script, *args, capture=False, **env):
+    """Run a bash script on thinker. ``env`` becomes variables, ``args`` its positional parameters."""
+    sys.stdout.flush()  # keep our output and the remote's in order
+    env = {"REPO": REMOTE_REPO, **env}
+    cmd = ["env", *(f"{k}={v}" for k, v in env.items()), "bash", "-c", script, "thinker_runs", *args]
+    return subprocess.run([*ssh_command(), "-o", "ServerAliveInterval=15", host, shlex.join(cmd)],
+                          stdin=subprocess.DEVNULL, text=True, capture_output=capture)
+
+
+def get_runs(host, where=REMOTE_REPO):
+    r = subprocess.run([*ssh_command(), host, f"cd {where} && python3 -I -"],
                        input=REMOTE_LIST, text=True, capture_output=True)
     if r.returncode:
         raise ConnectionError(f"Could not list runs on {host}: {r.stderr.strip()}")
@@ -308,6 +396,96 @@ def view(job):
     run_play(job["task"], PlayConfig(checkpoint_file=job["file"], num_envs=job["num_envs"], viewer=job["viewer"]))
 
 
+def git(*args):
+    r = subprocess.run(["git", *args], cwd=REPO, text=True, capture_output=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def pushed_commit(branch):
+    """(branch, commit) to train: what is on the fork. Refuses when this checkout has something newer."""
+    current = git("branch", "--show-current")
+    branch = branch or current
+    if not branch:
+        sys.exit("Not on a branch: pass --branch.")
+    if branch == current and (dirty := git("status", "--porcelain", "--untracked-files=no")):
+        sys.exit(f"Uncommitted changes would not be trained. Commit and push them first:\n{dirty}")
+    url_name = git("config", f"branch.{branch}.remote") or "fork"
+    line = git("ls-remote", "--heads", url_name, f"refs/heads/{branch}")
+    if not line:
+        sys.exit(f"{branch} is not on {url_name}. Push it first: git push -u {url_name} {branch}")
+    sha = line.split()[0]
+    if (local := git("rev-parse", "--verify", "-q", f"refs/heads/{branch}")) and local != sha:
+        sys.exit(f"{branch} here ({local[:8]}) and on {url_name} ({sha[:8]}) differ. Push or pull first.")
+    return branch, sha
+
+
+def confirm(question, yes):
+    if yes:
+        return
+    if not sys.stdin.isatty():
+        sys.exit("Not asking without a terminal: pass --yes.")
+    if input(f"{question} [y/N] ").strip().lower() != "y":
+        sys.exit("Nothing done.")
+
+
+def train(host, task, branch, envs, iters, smoke, yes, extra):
+    branch, sha = pushed_commit(branch)
+    env = {k: v for k, v in os.environ.items() if k.startswith("MICRODUCK_") and k != "MICRODUCK_TRAIN_HOST"}
+    env["WANDB_MODE"] = os.environ.get("WANDB_MODE", "offline")  # without a login, wandb would wait for an answer
+    where = f"/tmp/thinker_smoke_{sha[:8]}"
+    if remote(host, REMOTE_PREPARE, *extra, BRANCH=branch, SHA=sha, TASK=task, SMOKE=where if smoke else "", **env).returncode:
+        sys.exit(1)
+    print(f"\n  task    {task}\n  branch  {branch} ({sha[:8]})")
+    if smoke:
+        x = get_runs(host, where)[-1]
+        print(f"  robot   {x['what']}\n  random. {'on' if x['dr'] else 'OFF'}, shoves {'on' if x['shoves'] else 'off'}"
+              f"\n  saved   {x['path'].split('/')[-2]}/<date>_{x['name'].split('_', 2)[2]}")
+    print(f"  size    {envs} envs, {iters} iterations")
+    for name, value in ({k: v for k, v in env.items() if k != "WANDB_MODE"} | ({"extra": shlex.join(extra)} if extra else {})).items():
+        print(f"  {name}  {value}")
+    confirm("\nStart?", yes)
+    flags = [task, *extra, "--env.scene.num-envs", str(envs), "--agent.max-iterations", str(iters)]
+    sys.exit(remote(host, REMOTE_START, *flags, BRANCH=branch, SHA=sha, **env).returncode)
+
+
+def status(host):
+    r = remote(host, REMOTE_STATUS, capture=True)
+    if r.returncode:
+        raise ConnectionError(r.stderr.strip() or r.stdout.strip())
+    print(r.stdout.strip())
+    if "Training now" not in r.stdout:
+        return
+    active = [x for x in get_runs(host) if x["active"]]
+    if not active:
+        return print("No metrics yet: still starting up.")
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    run = active[-1]
+    acc = EventAccumulator(str(fetch(host, run)), size_guidance={"scalars": 0})
+    acc.Reload()
+    print(f"Run {run['n']}: {run['name']} ({run['what']}, {run['envs']} envs)")
+    if "Train/mean_reward" not in acc.Tags()["scalars"]:
+        return print("No finished iteration yet.")
+    e = acc.Scalars("Train/mean_reward")[-100:]
+    it, total = e[-1].step, run["max_iter"]
+    line = f"Iteration {it} of {total}, last checkpoint {run['last']}"
+    if len(e) > 1 and total:
+        pace = (e[-1].wall_time - e[0].wall_time) / max(e[-1].step - e[0].step, 1)
+        line += f", {pace:.1f} s each, done around {time.strftime('%a %H:%M', time.localtime(e[-1].wall_time + pace * (total - it)))}"
+    print(line)
+
+
+def stop(host, yes):
+    r = remote(host, REMOTE_STOP, capture=True, DO="no")
+    if r.returncode:
+        sys.exit(r.stderr.strip() or r.stdout.strip())
+    found, pid = r.stdout.strip().rsplit("\npid ", 1)
+    print(found)
+    print("Only what is in the last saved checkpoint is kept.")
+    confirm("Stop it?", yes)
+    sys.exit(remote(host, REMOTE_STOP, DO="yes", PID=pid).returncode)
+
+
 def main():
     if sys.argv[1:2] == ["_view"]:
         return view(json.loads(sys.argv[2]))
@@ -329,10 +507,35 @@ def main():
     v.add_argument("--viewer", choices=("native", "viser"), default="native", help="viser: in the browser")
     v.add_argument("--no-shoves", action="store_true", help="do not push the robot around")
     v.add_argument("--task", help="only for runs whose task cannot be worked out")
-    a = p.parse_args()
+    t = sub.add_parser("train", help="start a training run")
+    t.add_argument("task")
+    t.add_argument("--branch", help="default: the branch you are on")
+    t.add_argument("--envs", type=int, default=4096)
+    t.add_argument("--iters", type=int, default=3000)
+    t.add_argument("--no-smoke", action="store_true", help="skip the 5-iteration test")
+    t.add_argument("--yes", action="store_true", help="do not ask")
+    sub.add_parser("status", help="what is training, and how far it is")
+    t = sub.add_parser("stop", help="stop the current training")
+    t.add_argument("--yes", action="store_true", help="do not ask")
+    t = sub.add_parser("logs", help="output of the last run started with `train`")
+    t.add_argument("-f", "--follow", action="store_true")
+    t.add_argument("-n", type=int, default=40, help="lines to show")
+    argv = sys.argv[1:]
+    cut = argv.index("--") if "--" in argv else len(argv)
+    a, extra = p.parse_args(argv[:cut]), argv[cut + 1:]
+    if extra and a.cmd != "train":
+        p.error("flags after -- are only for train")
     try:
         if a.cmd == "list":
             return print_runs(get_runs(a.host))
+        if a.cmd == "train":
+            return train(a.host, a.task, a.branch, a.envs, a.iters, not a.no_smoke, a.yes, extra)
+        if a.cmd == "status":
+            return status(a.host)
+        if a.cmd == "stop":
+            return stop(a.host, a.yes)
+        if a.cmd == "logs":
+            sys.exit(remote(a.host, REMOTE_LOGS, LINES_=a.n, FOLLOW="-f" if a.follow else "").returncode)
         if a.cmd == "play":
             return play(a.host, a.run, a.iter, a.task, a.num_envs, a.viewer, not a.no_shoves)
         if a.watch is not None and a.watch < 5:
