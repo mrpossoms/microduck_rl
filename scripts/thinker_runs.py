@@ -65,6 +65,7 @@ for d in glob.glob("logs/rsl_rl/*/*/"):
         frozen=[int(j) for j in re.findall(r"- (\d+)", frozen[1])] if frozen else [],
         max_iter=int(find(r"(?m)^max_iterations: (\d+)", agent) or 0),
         terrain=find(r"terrain_type: (\w+)", env),
+        mixed=sorted(set(re.findall(r"/(\w+?)_estimate_m6\.json", env))),
         motor=find(r"motor_name: (\w+)", env), json=find(r"json_path: (\S+)", env),
         envs=find(r"num_envs: (\d+)", env), load=bool(re.search(r"^  servo_load:", env, re.M)),
         walk=bool(re.search(r"^  air_time_moving:", env, re.M)),
@@ -212,7 +213,7 @@ def get_runs(host, where=REMOTE_REPO):
     for i, x in enumerate(runs, 1):
         x["n"], x["name"] = i, x["path"].split("/")[-1]
         x["servo"] = servo = Path(x["json"]).stem.split("_")[0] if x["json"] not in (None, "null") else x["motor"]
-        x["what"] = f"{servo} {NUM_JOINTS - len(x['frozen'])}j" + (" +load" if x["load"] else "") + (" +walk" if x["walk"] else "")
+        x["what"] = f"{'+'.join([servo, *x['mixed']])} {NUM_JOINTS - len(x['frozen'])}j" + (" +load" if x["load"] else "") + (" +walk" if x["walk"] else "")
         x["active"] = x["pid"] is not None
     return runs
 
@@ -391,6 +392,10 @@ def task_of(run):
     experiment = run["path"].split("/")[-2]
     if m := re.fullmatch(r"dino_scs0009_(?:\d+j_)?(\d+)g", experiment):
         return f"Mjlab-Velocity-Flat-Dino-SCS0009-{m[1]}g"
+    if experiment == "mixed_servo":
+        return "Mjlab-Velocity-Flat-Mixed-Servo"
+    if experiment == "fs9225m":
+        return "Mjlab-Velocity-Flat-FS9225M"
     if experiment == "velocity":
         return f"Mjlab-Velocity-{'Flat' if run['terrain'] == 'plane' else 'Rough'}-MicroDuck"
     sys.exit(f"Do not know the task of '{experiment}' runs: pass --task.")
