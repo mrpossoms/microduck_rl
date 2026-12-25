@@ -5882,11 +5882,29 @@ class track_mean_yaw_rate(_MeanBaseVelocity):
 
     Unlike mjlab's track_angular_velocity it ignores roll and pitch rates: the
     ``body_ang_vel`` and ``upright`` terms already price those.
+
+    ``rel_std`` works as in track_mean_linear_velocity: the tolerance follows the commanded
+    rate. Commands below ``min_rate`` (stand, walk straight) keep ``std``.
     """
 
-    def __call__(self, env, std: float, command_name: str, tau_s: float, asset_cfg=_DEFAULT_ASSET_CFG) -> torch.Tensor:
-        command = env.command_manager.get_command(command_name)
-        return torch.exp(-torch.square(command[:, 2] - self._update(env, tau_s)[:, 2]) / std**2)
+    def __call__(
+        self,
+        env,
+        std: float,
+        command_name: str,
+        tau_s: float,
+        rel_std: float | None = None,
+        min_std: float = 0.2,
+        min_rate: float = 0.2,
+        asset_cfg=_DEFAULT_ASSET_CFG,
+    ) -> torch.Tensor:
+        command = env.command_manager.get_command(command_name)[:, 2]
+        error = torch.square(command - self._update(env, tau_s)[:, 2])
+        tolerance = torch.full_like(error, std)
+        if rel_std is not None:
+            rate = command.abs()
+            tolerance = torch.where(rate < min_rate, tolerance, (rel_std * rate).clamp(min_std, std))
+        return torch.exp(-error / tolerance**2)
 
 
 class feet_air_time_moving(_MeanBaseVelocity):

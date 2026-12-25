@@ -31,7 +31,13 @@ WALK_REWARD_TAU_S = 0.5  # a stride takes ~0.4 s
 # Speed error tolerance as a share of the commanded speed. With the stock fixed tolerance
 # (0.32 m/s), standing still when told to go 0.1 m/s kept 90% of the speed reward, and the
 # 8-joint run stopped walking at slow commands by iteration 2,000.
-WALK_REWARD_REL_STD = 0.7
+WALK_REWARD_REL_STD = 0.7  # turning too: ignoring a 0.5 rad/s command kept 60% of its reward
+# Keeps the driven leg joints off their end stops. A run with weaker hip servos walked with one
+# hip yaw jammed on its stop at full torque, commanding angles far beyond it. Position is what
+# is penalized: commanding beyond the stop is normal for these servos (joint_pos_limit_proximity).
+END_STOP_JOINTS = (r"(left|right)_(hip_yaw|hip_pitch|knee)",)
+END_STOP_MARGIN = 0.1  # rad
+END_STOP_WEIGHT = -10.0  # 1.0 per joint resting on its stop
 # (iteration, share of the air time reward that depends on progress): learn to step first.
 AIR_TIME_MOVING_STAGES = ((0, 0.0), (500, 0.5), (1000, 1.0))
 
@@ -375,7 +381,15 @@ def make_microduck_velocity_env_cfg(
         ):
             cfg.rewards[name].func = func
             cfg.rewards[name].params["tau_s"] = WALK_REWARD_TAU_S
-        cfg.rewards["track_linear_velocity"].params["rel_std"] = WALK_REWARD_REL_STD
+            cfg.rewards[name].params["rel_std"] = WALK_REWARD_REL_STD
+        cfg.rewards["end_stops"] = RewardTermCfg(
+            func=microduck_mdp.joint_pos_limit_proximity,
+            weight=END_STOP_WEIGHT,
+            params={
+                "asset_cfg": SceneEntityCfg("robot", joint_names=END_STOP_JOINTS),
+                "margin": END_STOP_MARGIN,
+            },
+        )
         air_time = cfg.rewards["air_time"]
         cfg.rewards["air_time_moving"] = RewardTermCfg(
             func=microduck_mdp.feet_air_time_moving,
@@ -981,9 +995,9 @@ frozen_joints = [
     "mouth"
 ]
 
-# Names what a run trained, e.g. velocity_xl330_8j_walk2: servo, driven joints, walk rewards
-# (2: speed error relative to the command).
-RUN_NAME = f"velocity_xl330_{len(layout.JOINT_NAMES) - len(frozen_joints)}j" + ("_walk2" if ENABLE_WALK_REWARDS else "")
+# Names what a run trained, e.g. velocity_xl330_8j_walk3: servo, driven joints, walk rewards
+# (3: speed and turning errors relative to the command, end stops penalized).
+RUN_NAME = f"velocity_xl330_{len(layout.JOINT_NAMES) - len(frozen_joints)}j" + ("_walk3" if ENABLE_WALK_REWARDS else "")
 
 MicroduckRlCfg = RslRlOnPolicyRunnerCfg(
     actor=RslRlModelCfg(

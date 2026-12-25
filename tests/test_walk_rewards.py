@@ -108,3 +108,36 @@ def test_standing_and_turning_commands_keep_the_stock_tolerance():
 def test_the_walk_uses_the_relative_tolerance():
     cfg = vel.make_microduck_velocity_env_cfg(walk_rewards=True)
     assert cfg.rewards["track_linear_velocity"].params["rel_std"] == vel.WALK_REWARD_REL_STD
+
+
+@pytest.mark.parametrize("rate", [0.5, -0.5, 1.0])
+def test_not_turning_earns_little_at_any_commanded_rate(rate):
+    rel = {**YAW, "rel_std": vel.WALK_REWARD_REL_STD}
+    track = lambda wz: _run(microduck_mdp.track_mean_yaw_rate, (0.0, 0.0, rate), lambda t: (0.0, 0.0, wz), **rel)[0]  # noqa: E731
+    assert track(0.0) < 0.21
+    assert track(0.5 * rate) > 2.5 * track(0.0)
+    assert track(rate) == pytest.approx(1.0, abs=0.01)
+
+
+def test_standing_and_walking_straight_keep_the_stock_turning_tolerance():
+    rel = {**YAW, "rel_std": vel.WALK_REWARD_REL_STD}
+    for command in ((0.0, 0.0, 0.0), (0.3, 0.0, 0.1)):
+        drift = lambda t: (0.0, 0.0, 0.3)  # noqa: E731
+        with_rel = _run(microduck_mdp.track_mean_yaw_rate, command, drift, **rel)[0]
+        assert with_rel == pytest.approx(_run(microduck_mdp.track_mean_yaw_rate, command, drift, **YAW)[0])
+
+
+def test_the_walk_penalizes_resting_on_an_end_stop():
+    cfg = vel.make_microduck_velocity_env_cfg(walk_rewards=True)
+    assert cfg.rewards["track_angular_velocity"].params["rel_std"] == vel.WALK_REWARD_REL_STD
+    term = cfg.rewards["end_stops"]
+    assert term.weight < 0  # joint_pos_limit_proximity returns >= 0
+    limits = torch.tensor([[[-0.5, 0.4], [-1.5, 1.5]]])
+    data = SimpleNamespace(joint_pos=torch.tensor([[0.4, 0.0]]), joint_pos_limits=limits)
+    env = SimpleNamespace(scene={"robot": SimpleNamespace(data=data)})
+    asset = SimpleNamespace(name="robot", joint_ids=[0, 1])
+    cost = lambda: term.weight * term.func(env, asset_cfg=asset, margin=term.params["margin"]).item()  # noqa: E731
+    assert cost() == pytest.approx(-1.0)
+    data.joint_pos = torch.tensor([[0.25, 1.0]])
+    assert cost() == 0.0
+    assert "end_stops" not in make_microduck_velstand_env_cfg().rewards
