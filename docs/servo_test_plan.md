@@ -4,17 +4,22 @@ Goal: decide whether the Feetech FS9225M can drive DINO's six leg joints, and re
 in its simulation model (`src/mjlab_microduck/robot/fs9225m_estimate_m6.json`) with measurements.
 Test at least two servos.
 
+The host software that runs and analyzes these tests is in `bench/servo_test/host`.
+
 ## Rig
 
 - **Mount:** servo clamped to the bench, output shaft horizontal, weight on a light rigid arm.
 - **Torque:** `(m_load * L_load + m_arm * L_arm_com) * 9.81 * cos(angle from horizontal)`.
   200 g at 10 cm, arm level, is 0.196 N·m plus the arm.
-- **Marker:** AprilTag centred on the shaft axis, facing the camera.
+- **Marker:** a locbench ArUco marker (`marker generate 0 --size 4 --out marker.png`), centred on
+  the shaft axis and facing the camera.
 - **Camera:** calibrated, 120 fps, global shutter, viewing along the shaft. Exposure under 1 ms, bright light.
 - **Sync LED:** in view, switched by the Uno at the moment it changes the servo command.
 - **Power:** separate 6.0 V regulated supply (the servo's maximum), at least 2 A. Common ground
   with the Uno; never power the servo from the Uno's 5 V pin.
-- **Current and voltage:** INA226 or similar in the servo's supply line.
+- **Current and voltage:** INA226 or similar in the servo's supply line. It sees supply current,
+  which is lower than motor current except at full power, because the servo switches the motor on
+  and off quickly. Compare power, not current: with the arm still, all of it becomes heat.
 - **Temperature:** thermistor on the case at the motor end, and one for the room.
 - **Safety:** hard stops on the arm, something soft under the weight, automatic cutoff at 60 °C case.
 
@@ -45,10 +50,10 @@ Test at least two servos.
 | 1 | Calibration | Unloaded, slow sweep both ways, video as truth | Feedback volts to angle, linearity, pulse width to angle, dead band |
 | 2 | Noise | Hold 30 s: unloaded, 0.2 N·m, and while moving | Position noise, and speed noise after differentiating |
 | 3 | Stiffness | Arm near level; 0, 0.1, 0.2, 0.35 N·m, both directions | Sag per N·m |
-| 4 | Friction and play | Raise and lower a weight slowly; then reverse the load | Friction from the current difference, backlash |
+| 4 | Friction and play | Raise and lower a weight slowly; then reverse the load | Friction from the power difference, backlash |
 | 5 | Steps | 5, 15, 45°, unloaded and 0.2 N·m, at least 50 each at random times | Latency, speed, acceleration |
-| 6 | Command rate | Repeat the 15° step at 50, 100, 200, 333 Hz; stop if it buzzes or heats | Fastest usable rate, lag saved |
-| 7 | Torque limit | Raise the load in steps to 0.45 N·m, holds under 2 s, cool between | Torque per amp, usable peak torque |
+| 6 | Command rate | Repeat the 45° step at 50, 100, 200, 333 Hz; stop if it buzzes or heats | Fastest usable rate, lag saved |
+| 7 | Torque limit | Raise the load in steps to 0.45 N·m, holds under 2 s, cool between | Usable peak torque, power against torque |
 | 8 | Heat, hold | 0.2 N·m, arm level, until the temperature is flat or 60 °C | Temperature curve, continuous torque |
 | 9 | Heat, walking | Loop the recorded knee motion (below) for 20 min | Heating in real use |
 | 10 | Model data | Swing 2-3 weights through sines and steps, log everything | Data to fit the BAM model |
@@ -89,8 +94,9 @@ simulated robots, no shoves.
 - Angles are relative to the robot's home pose, so add your own centre. They span -10° to +27°.
 - **Replay `angle_deg`**, streamed from the host. `target_deg` is what the policy asked for; it
   relies on the guessed stiffness.
-- A weight cannot copy `torque_nm` moment by moment. Choose one that gives the same RMS torque,
-  from the measured current. For the worst case, loop only `forward`.
+- A weight cannot copy `torque_nm` moment by moment. Choose one that draws the same average power
+  as holding still at the RMS torque (test 7 gives power against torque): that heats the motor
+  about equally. For the worst case, loop only `forward`.
 - `torque_nm` comes from the estimated servo model.
 
 ## Decision

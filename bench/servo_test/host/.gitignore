@@ -1,0 +1,4 @@
+recordings/
+calibration.json
+.venv/
+__pycache__/

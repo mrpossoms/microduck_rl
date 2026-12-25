@@ -1,0 +1,33 @@
+# Settings for the test bench. Values marked MEASURE are placeholders.
+
+[serial]
+port = "/dev/cu.usbmodem*"     # the first match is used
+baud = 115200
+
+[limits]
+min_pulse_us = 1000            # MEASURE: widen once you know the servo's range
+max_pulse_us = 2000            # MEASURE
+max_temp_c = 60.0
+min_temp_c = -10.0             # below this the sensor is probably unplugged
+
+[arm]
+mass_g = 20.0                  # MEASURE: arm and horn, without the load
+centre_of_mass_m = 0.05        # MEASURE: from the shaft
+load_at_m = 0.10               # MEASURE: load's centre, from the shaft
+
+[servo]
+idle_a = 0.0                   # MEASURE: `idle_a` from the noise test, without a load
+
+[ina226]
+shunt_ohm = 0.002
+
+[adc]
+volts_per_count = 62.5e-6      # ADS1115 at +-2.048 V
+
+[temperature]
+kind = "ntc"                   # "ntc", or "linear" with volts_at_0c and volts_per_c
+ntc_to_ground = true
+supply_v = 3.3                 # the Uno's 3.3 V pin: from 5 V, the ADC would clip below 33 C
+fixed_ohm = 10000.0
+ohm_at_25c = 10000.0
+beta = 3950.0
