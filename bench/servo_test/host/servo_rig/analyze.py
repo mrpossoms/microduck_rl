@@ -8,6 +8,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from scipy.optimize import least_squares
 
 
 class Recording:
@@ -17,7 +18,7 @@ class Recording:
         self.test, self.load_g = self.meta["test"], self.meta.get("load_g", 0.0)
         s = np.genfromtxt(self.dir / "samples.csv", delimiter=",", names=True)
         p = np.atleast_1d(np.genfromtxt(self.dir / "pulses.csv", delimiter=",", names=True))
-        self.t, self.pos_raw = s["t_s"], s["pos_raw"]
+        self.t, self.pos_raw, self.sample_pulse = s["t_s"], s["pos_raw"], s["pulse_us"]
         self.pulse_t, self.pulse_us = p["t_s"], p["pulse_us"]
         self.current, self.voltage = rig.current_a(s["current_raw"]), rig.voltage_v(s["bus_raw"])
         self.temp = rig.temp_c(s["temp_raw"])
@@ -118,17 +119,21 @@ def noise(r, a):
 def reaction_time(t, y):
     """When the move really began, before it was big enough to see.
 
-    An arm starting from rest covers distance as time squared, so the square root of the early
-    movement is a straight line that crosses zero at the start. That holds while the motor pushes
-    at full power: on the simulated servo, 45 degree steps are right within 1 ms, and 15 degree
-    ones read up to 6 ms early. So only large steps are used.
+    Fits the start of a motor at full power: speed climbs towards a limit set by back-EMF. Only
+    large steps give full power for long enough; smaller ones read early.
     """
-    end = (y > 0.35).argmax()
-    begin = end - (y[:end][::-1] < 0.08).argmax()
-    if end - begin < 4:
+    early = slice(0, (y > 0.5).argmax())
+    seen = (y > 0.08).argmax()
+    if (y[early] > 0.08).sum() < 4:
         return np.nan
-    slope_, offset = np.polyfit(t[begin:end], np.sqrt(np.clip(y[begin:end], 0, None)), 1)
-    return -offset / slope_
+
+    def move(p):
+        since = np.clip(t[early] - p[0], 0, None)
+        return p[1] * (since - p[2] * (1 - np.exp(-since / p[2])))
+
+    start = (0.7 * t[seen], 10.0, 0.05)
+    done = least_squares(lambda p: move(p) - y[early], start, bounds=((-0.02, 0.1, 0.002), (0.2, 1000, 5)), x_scale=(0.01, 10, 0.05))
+    return done.x[0]
 
 
 def step_table(r, start=-np.inf, end=np.inf, plot=None):
@@ -284,6 +289,6 @@ def analyze(recordings, a) -> dict:
     if kind == "stiffness":
         return rounded({"all": stiffness(recordings, a)})
     if kind == "sweep":
-        raise SystemExit("Sweeps are for fitting the simulation model, which is not written yet")
+        raise SystemExit("Sweeps are for `servo-rig fit`")
     single = {"calibrate": calibrate, "noise": noise, "steps": steps, "rate": rate, "friction": friction, "torque": torque, "heat": heat, "replay": heat}
     return rounded({r.dir.name: single[kind](r, a) for r in recordings})

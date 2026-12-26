@@ -56,7 +56,7 @@ The host software that runs and analyzes these tests is in `bench/servo_test/hos
 | 7 | Torque limit | Raise the load in steps to 0.45 N·m, holds under 2 s, cool between | Usable peak torque, power against torque |
 | 8 | Heat, hold | 0.2 N·m, arm level, until the temperature is flat or 60 °C | Temperature curve, continuous torque |
 | 9 | Heat, walking | Loop the recorded knee motion (below) for 20 min | Heating in real use |
-| 10 | Model data | Swing 2-3 weights through sines and steps, log everything | Data to fit the BAM model |
+| 10 | Model data | Swing 2-3 weights through sines and steps, log everything | Data to fit the BAM model (`servo-rig fit`) |
 
 Do 8 and 9 last, since they may damage the servo. Repeat 1 and 2 afterwards to see what changed.
 

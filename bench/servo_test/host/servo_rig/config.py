@@ -42,6 +42,11 @@ class Rig:
         moment = load_g * 1e-3 * arm["load_at_m"] + arm["mass_g"] * 1e-3 * arm["centre_of_mass_m"]
         return moment * G * np.cos(np.radians(angle_deg))
 
+    def inertia(self, load_g: float) -> float:
+        """kg·m2 about the shaft: the load as a point, the arm as a uniform rod."""
+        arm = self.settings["arm"]
+        return load_g * 1e-3 * arm["load_at_m"] ** 2 + 4 / 3 * arm["mass_g"] * 1e-3 * arm["centre_of_mass_m"] ** 2
+
     def current_a(self, raw):  # INA226 shunt voltage register: 2.5 uV per count
         return np.asarray(raw) * 2.5e-6 / self.settings["ina226"]["shunt_ohm"]
 

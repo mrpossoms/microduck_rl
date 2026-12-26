@@ -3,37 +3,83 @@
 Notes on deriving a new, cheaper biped from Microduck: custom CAD (Onshape),
 different actuators and a different set of joints.
 
-This branch covers the general research and the joint-reduction experiment on XL330
-servos. The SCS0009 servo study is in `DINO.md` on `experiment/dof-reduction-6-SCS0009`.
+The SCS0009 servo study is in `DINO.md` on `experiment/dof-reduction-6-SCS0009`.
 
-Status: simulation only, updated 2026-12-24. Nothing has been bought, designed or
-measured on hardware. Prices and specs come from store listings unless stated otherwise,
-so check them before ordering.
+Status, 2026-12-26: a 6-servo robot walks in simulation. FS9225M servos and parts for a test rig
+are on order. Nothing has been measured on hardware yet. Prices and specs come from store listings
+unless stated otherwise.
 
 ## Summary
 
-- The policy needs measured joint positions and velocities, so servos must report
-  position. That means **serial bus servos**, not ordinary hobby (PWM) servos.
-- **Fewer joints saves more than cheaper servos.** Six XL330s cost about $165,
-  against about $412 for the current fifteen.
-- If more joints or a bigger robot are needed, the **Feetech STS3215-C046** is the
-  best low-cost leg servo found. It weighs about three times as much as an XL330.
-- The Futaba S-U300 is not recommended: no documented position feedback.
-- **Driving only 6 or 8 joints can produce a walk**, but a slow one: at most about
-  0.2 m/s when asked for 0.4 m/s, and it gets slower with more training.
-- **A torque penalty did not make the walk more efficient.** It mostly slowed it down.
+- **Goal:** the lowest-cost robot that moves reliably. Speed does not matter much, and forward,
+  back and turning are enough.
+- **Six leg servos can do it in simulation:** hip yaw, hip pitch and knee on each side. No ankles, no hip roll.
+- **Leading servo: Feetech FS9225M**, about $25-60 for all six, against $165 for six XL330s and
+  about $412 for Microduck's fifteen. It is an ordinary PWM servo with its position on a fourth wire,
+  so the robot must generate six pulses and read six analog inputs. That hardware is not designed or priced yet.
+- **The main risk is the knees.** They need about 0.2 N·m on average, 40% of the servo's listed
+  stall torque. Whether it can do that without overheating is unknown.
+- **The simulated FS9225M is a guess**, from listed specs. The bench test replaces it with measurements.
 
-**Next decision:** do rewards that stop paying for standing still give a walk that follows
-the commanded speed? See [Training lessons](#training-lessons).
+## Next steps
+
+Walk training is paused until there are measurements: more tuning on a guessed servo could be wasted.
+
+| Step | Status |
+|---|---|
+| Servos and rig parts | on order |
+| Rig design and build | to do |
+| Update the Arduino sketch to protocol 2 ([spec](bench/servo_test/host/README.md)) | to do |
+| Bench tests, at least two servos ([plan](docs/servo_test_plan.md)) | waits for the above |
+| Host software: record, analyze, fit a model ([how it works](bench/servo_test/host/servo_rig/README.md)) | works on a simulated servo |
+| Decide on lifting training's braking torque limit (below) | open |
+| Put the measured servo in the simulation and retrain | waits for measurements |
+| Robot CAD | after the servo passes |
+
+- **Go or no-go:** settles below 60 °C at 0.2 N·m, reaches 0.45 N·m briefly, and both servos behave alike.
+- **If only the knees overheat:** keep the FS9225M on the hips and use a stronger servo on the knees.
+- **Braking torque:** training limits each motor to its stall torque, but a motor reversing at speed
+  brakes harder than that. On hard reversals of a test arm the difference reached 21°. Walking rarely
+  gets near the limit. Lifting it makes training match the fitted model, but new runs would not be
+  strictly comparable with old ones.
+
+## Six-joint results
+
+Final checkpoints (iteration 2,999), one training run each, simulated without shoves. Percentages are
+robots moving the right way. None fell on these commands, and all stand still when told to.
+
+| | 6 × XL330 | 2 × XL330 (knees) + 4 × SCS0009 | 6 × FS9225M | 6 × FS9225M, newer rewards |
+|---|---|---|---|---|
+| Leg servo cost | $165 | $91 | $25-60 | $25-60 |
+| Forward 0.1 m/s | 58% | 75% | 58% | **83%** |
+| Forward 0.2 m/s | 100% | 100% | 100% | 100% |
+| Back 0.2 m/s | 92% | 92% | 100% | 100% |
+| Turn left / right, 0.5 rad/s | 100% / 100% | 100% / 100% | 92% / 100% | 100% / 100% |
+| Leans on an end stop | no | right hip yaw | no | no |
+| Run on thinker, 2026-12-24 or 25 | `velocity_xl330_6j_walk2` | `velocity_xl330_scs0009_6j_walk2` | `velocity_fs9225m_6j_walk2` | `velocity_fs9225m_6j_walk3` |
+
+- **The newer rewards** and that run's code are on `experiment/6dof-fs9225m`.
+- **The newest FS9225M robot is the best so far.** Asked for 0.2 m/s it does 0.16 forward and 0.13
+  back. Its weak spot is 0.1 m/s, where about 1 robot in 6 barely moves.
+- **Without hip roll they rock about twice as much** as the 8-joint robots.
+- **FS9225M loads:** knees about 0.20 N·m RMS, hips up to 0.15.
+- **The $91 mix is not worth pursuing:** it costs more than the FS9225M and overloads its SCS0009s.
+- **An 8-joint mix with XL330 hip roll and knees ($146)** also walked, with its SCS0009s within
+  their rating at iteration 1,500, but was weak going backward (58%).
+- **Slow commands get worse around iteration 2,000, then mostly recover.** The likely cause is
+  standing practice, which grows to 25% of robots by then. Capping it at 10% is the next thing to
+  try if the slow walk needs work.
 
 ## Joint reduction experiment
+
+The first runs, with the original rewards. The newer ones above replace their conclusions.
 
 Freezes joints by masking the policy's output
 (`src/mjlab_microduck/masked_gaussian.py`). A masked action is exactly 0, which
 holds the joint at its HOME angle. The simulated robot is unchanged.
 
 Both XL330 runs keep the full 0.82 kg robot. Ankles, neck, head and mouth are frozen in
-both; the 6-joint run also freezes hip roll. `frozen_joints` on this branch is the 8-joint
+both; the 6-joint run also freezes hip roll. `frozen_joints` on this branch is the 6-joint
 set.
 
 | Run on thinker (`logs/rsl_rl/velocity/`) | Active joints, each leg |
@@ -82,6 +128,7 @@ Limits of the experiment:
   (15) and velocities (15).
 - **Torque and speed:** depend on the robot's mass and gait. Measure them in simulation for
   the real design.
+- **Position can come over a serial bus or an analog wire.** An ordinary hobby servo has neither.
 - **Bus speed:** the policy runs at 50 Hz, so every servo must be read and written
   within 20 ms.
 - **A simulation model:** see [Servo modeling](#servo-modeling).
@@ -137,8 +184,10 @@ for the worst command; it is what heats a servo.
 | Leg servos | Cost | Status |
 |---|---|---|
 | 8 × XL330 | ~$220 | baseline |
-| **4 × XL330 (knee, hip roll) + 4 × SCS0009 (hip yaw, hip pitch)** | **~$146** | next to simulate |
-| 2 × XL330 (knee) + 4 × SCS0009, no hip roll | ~$91 | needs the 6-joint robot to walk |
+| 4 × XL330 (knee, hip roll) + 4 × SCS0009 (hip yaw, hip pitch) | ~$146 | walks |
+| 2 × XL330 (knee) + 4 × SCS0009, no hip roll | ~$91 | walks, SCS0009s overloaded |
+| 6 × XL330, no hip roll | ~$165 | walks |
+| **6 × FS9225M, no hip roll** | **~$25-60** | **walks; bench test next** |
 | 8 × SCS0009 | ~$72 | knees and hip roll overloaded |
 
 ### More candidates (2026-12-24)
@@ -147,15 +196,14 @@ Knees need about 0.2 N·m RMS, 0.5 N·m peak and 8 rad/s.
 
 | Servo | Price | Weight | Rated / stall at 6 V | No-load speed | Position | Fit |
 |---|---|---|---|---|---|---|
-| Feetech FS9225M | $4–6 marketplace, €9.90 retail | 29 g | not listed / 0.51 N·m | 8.7 rad/s | analog wire | cheapest possible knee; unproven |
+| Feetech FS9225M | $4–6 marketplace, €9.90 retail | 29 g | not listed / 0.51 N·m | 8.7 rad/s | analog wire | leading choice; unproven |
 | Feetech ST-3036 | $11–32 | 17.7 g | 0.15 / 0.44 N·m | 11.6 rad/s | 12-bit magnetic, bus | hips; knees overloaded |
 | Feetech HL-3604 | no price found | 12.5 g | 0.14 / 0.39–0.43 N·m | 18.8 rad/s | 12-bit magnetic, bus | hips; an SCS0009-sized upgrade |
 | Feetech HD-1910 | $19–37 | 21 g | 0.29 / 0.98–1.18 N·m | 9.6–11.6 rad/s | 12-bit magnetic, bus | every joint, but saves little |
 
 - **FS9225M:** an ordinary PWM servo with its potentiometer on a fourth wire. Needs one analog
   input per servo, gives no control over the position gain, and its continuous torque is unknown.
-  Bench-test one before designing around it: hold 0.2 N·m for ten minutes and log temperature,
-  position noise and response.
+  Bench-test it before designing around it ([plan](docs/servo_test_plan.md)).
 - **HD-1910:** made for Microduck copies. Seller claims of 2.5 times the XL330's torque are not
   supported by the measured BAM model in LuwuDynamics/xgoduck_rl (Apache-2.0), which gives about
   the XL330's stall torque. Its output horn protrudes, so XL330 brackets do not fit.
@@ -189,6 +237,9 @@ shoves, 32 robots, average of two tests:
 - **Standing still pays too well.** A motionless robot that never falls would score about
   1.33 for following speed commands. The 6-joint run scored 1.24 while barely moving.
   Lifting a foot also pays the same whether or not the robot moves.
+- **Rewards that fixed it:** speed is judged on an average over about a stride and relative to the
+  speed asked for, turning likewise, and steps pay only when they make progress. Resting a leg
+  joint on its end stop now costs points.
 - **The decline follows two schedules:** the jerky-motion penalty rises tenfold between
   iterations 500 and 1,500, and "stand still" commands grow from 2% to 25% by 2,000. The
   timing fits, but the cause is not proven.
@@ -215,6 +266,7 @@ Servos only, excluding electronics, battery, printing and spares.
 | 11 × SCS0009 (8 legs + 3 head or tail) | ~$99–209 |
 | 8 × SCS0009 | ~$72–152 |
 | 6 × SCS0009 | ~$54–114 |
+| **6 × FS9225M** | **~$25–60** |
 
 The 6 × XL330 option also keeps the existing servo model and the robot's small size.
 
@@ -235,8 +287,8 @@ Models bundled with the installed BAM package:
 - **The STS3215 model probably does not represent the C046.** Its fitted constants
   imply a no-load speed of about 6 rad/s at 7.4 V, close to the C001 (5.4) and far
   from the C046 (11). This is an inference; the package does not name the version.
-- A servo without a suitable model has to be recorded on a pendulum rig, fitted with
-  `bam.fit`, and loaded through `json_path`.
+- A servo without a suitable model has to be measured on a rig. For the FS9225M, `servo-rig fit`
+  does this and writes a file for `per_joint_motors`.
 - Mixing servo families needs code: per-joint motors currently work only for closely
   related BAM actuator classes.
 
@@ -273,24 +325,21 @@ Size-dependent settings to retune: HOME pose, foot clearance (2 cm today), air t
 
 For reference, the simulated Microduck weighs 0.82 kg.
 
-## Plan
+## Later
 
-1. Change the rewards so that standing still pays less when the robot is asked to move, and
-   compare with the 8-joint baseline.
-2. Once it follows the commanded speed, measure joint torques again, then retry a mild torque
-   penalty and a straighter-legged stance.
-3. Choose the servo from those torques.
-4. Choose the head or tail joints, and set the height and mass budget.
-5. Build a rough MJCF from simple shapes with those joints and masses. Train on it.
-6. Do the detailed Onshape design and export it.
-7. Find a stable HOME pose (3 s hold in simulation), then retrain.
+After the servo passes its bench test and the robot walks with the measured model:
+
+1. Design the electronics: six pulse outputs, six analog inputs, a 6 V supply, and an IMU.
+2. Choose the head or tail joints, if any, and set the height and mass budget.
+3. Build a rough MJCF from simple shapes with those joints and masses. Train on it.
+4. Do the detailed Onshape design and export it.
+5. Find a stable HOME pose (3 s hold in simulation), then retrain.
 
 ## Open questions
 
-- Would driven ankles raise the walking speed?
+- Can the FS9225M hold 0.2 N·m without overheating, and how alike are two of them?
 - Which head or tail joints will be added?
 - What height should the robot be, and can it be built within the mass the servos allow?
-- Which servo will be used, and can one type cover every joint?
 - What will run the policy on the robot in place of the Microduck daemon?
 
 ## Sources

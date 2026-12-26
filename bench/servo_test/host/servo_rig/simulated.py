@@ -16,10 +16,10 @@ DT_US = 250
 class SimulatedLink:
     # What the analysis should find again
     latency_us = 8000  # from pulse start to the servo reacting
-    stiffness = 2.7  # N·m/rad
-    friction = 0.03  # N·m
-    stall = 0.51  # N·m
-    kt, ohms, volts = 0.65, 7.36, 6.0
+    kt, ohms, volts = 0.72, 8.5, 6.0
+    gain = 5.5  # duty cycle per radian of error
+    armature = 0.0025
+    friction, stiction, load_friction, viscous = 0.015, 0.01, 0.05, 0.004
     idle_a = 0.008
     noise_counts = 6.0
     counts_per_deg, counts_at_level = 110.0, 14000.0
@@ -28,9 +28,8 @@ class SimulatedLink:
 
     def __init__(self, rig, load_g=0.0, seed=0):
         arm = rig.settings["arm"]
-        load, arm_kg = load_g * 1e-3, arm["mass_g"] * 1e-3
-        self.moment = (load * arm["load_at_m"] + arm_kg * arm["centre_of_mass_m"]) * G
-        self.inertia = 0.0018 + load * arm["load_at_m"] ** 2 + arm_kg * arm["centre_of_mass_m"] ** 2
+        self.moment = (load_g * arm["load_at_m"] + arm["mass_g"] * arm["centre_of_mass_m"]) * 1e-3 * G
+        self.inertia = self.armature + rig.inertia(load_g)
         self.rig, self.random = rig, random.Random(seed)
         self.us = 0
         self.angle, self.speed = math.radians(-20), 0.0
@@ -46,6 +45,15 @@ class SimulatedLink:
         self.out = bytearray()
         self.parser = p.Parser()
         self.history = [(0, self.angle)]  # (us, radians) at every sample, for made-up video
+
+    @classmethod
+    def stiffness(cls):
+        return cls.gain * cls.volts * cls.kt / cls.ohms
+
+    @classmethod
+    def moving_friction(cls, torque):
+        """While slowly moving a load of this torque: it presses on the gears from both sides."""
+        return cls.friction + 2 * cls.load_friction * torque
 
     def now(self):
         return self.us * 1e-6
@@ -102,23 +110,20 @@ class SimulatedLink:
             self.sample()
 
     def physics(self, dt):
-        gravity = self.moment * math.cos(self.angle)
-        if self.target is None:
-            motor = 0.0
-        else:
-            motor = self.stiffness * (self.target - self.angle) - 0.1 * self.speed
-            motor = max(-self.stall, min(self.stall, motor))
-        push = motor - gravity
-        if abs(self.speed) < 0.01 and abs(push) < self.friction:
-            self.speed = 0.0
-        else:
-            way = self.speed if abs(self.speed) >= 0.01 else push
-            self.speed += (push - math.copysign(self.friction, way)) / self.inertia * dt
+        gravity = -self.moment * math.cos(self.angle)
+        duty = 0.0 if self.target is None else max(-1.0, min(1.0, self.gain * (self.target - self.angle)))
+        amps = 0.0 if self.target is None else (duty * self.volts - self.kt * self.speed) / self.ohms
+        motor = self.kt * amps
+        slow = math.exp(-(abs(self.speed / 0.2) ** 1.35))
+        friction = self.friction + slow * self.stiction + self.load_friction * abs(gravity - motor) + self.viscous * abs(self.speed)
+        push = motor + gravity
+        to_stop = self.inertia / dt * self.speed + push
+        push -= math.copysign(min(abs(to_stop), friction), to_stop)
+        self.speed += push / self.inertia * dt
         self.angle += self.speed * dt
         if abs(self.angle) > 1.4:  # hard stops
             self.angle, self.speed = math.copysign(1.4, self.angle), 0.0
-        amps = motor / self.kt
-        self.power = max(0.0, amps * amps * self.ohms + motor * self.speed)
+        self.power = max(0.0, self.volts * duty * amps)
         self.temp += (self.ambient_c + self.heat_c_per_w * amps * amps * self.ohms - self.temp) / self.heat_tau_s * dt
 
     def sample(self):

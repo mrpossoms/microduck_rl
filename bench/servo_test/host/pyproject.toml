@@ -3,7 +3,7 @@ name = "servo-rig"
 version = "0.1.0"
 description = "Host software for the servo test bench (docs/servo_test_plan.md)"
 requires-python = ">=3.11"
-dependencies = ["numpy", "matplotlib", "pyserial", "opencv-python-headless>=4.8"]
+dependencies = ["numpy", "matplotlib", "pyserial", "scipy", "opencv-python-headless>=4.8"]
 
 [project.scripts]
 servo-rig = "servo_rig.cli:run"

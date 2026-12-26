@@ -4,6 +4,8 @@ Runs the tests of [docs/servo_test_plan.md](../../../docs/servo_test_plan.md), r
 the Uno sends, and turns recordings into numbers. Video comes from
 [locbench](https://github.com/mrpossoms/locbench).
 
+[servo_rig/README.md](servo_rig/README.md) explains how it works and what kind of model it fits.
+
 `uv run servo-rig tests` lists the tests. Add `--simulate` before `record` to try one without hardware.
 
 ## Use
@@ -33,6 +35,25 @@ the Uno sends, and turns recordings into numbers. Video comes from
 `--load-g` is the weight alone; the arm is added from `rig.toml`. Ctrl-C stops a test, releases the
 servo and keeps the recording. **Releasing lets the arm drop.**
 
+### Making a simulation model
+
+Record sweeps with at least three weights, plus some large steps, all of one servo. Set `idle_a` in
+`rig.toml` first: the fit uses the supply current.
+
+```bash
+uv run servo-rig record sweep --load-g 0 --servo 1       # and 150, 350
+uv run servo-rig record steps --sizes 45 --load-g 200 --servo 1
+uv run servo-rig fit recordings/<sweeps and steps> --out ../../../src/mjlab_microduck/robot/fs9225m_servo1_m6.json
+```
+
+- Writes a BAM m6 file that training loads as it is, and a plot of measured against simulated motion.
+- Prints the settings that belong in `tasks/fs9225m_velocity_env_cfg.py` with it: gain, action scale and delay.
+- A quarter of the data is kept out of the fit. `error_on_unused_data_deg` is the number to judge it by.
+- `from_half_the_data` is the range each value takes when refitted on random halves. Wide means the
+  data does not pin it down.
+- Read the `warnings`. A dead band gets no warning of its own: it shows up as extra friction.
+- Repeat for each servo: the spread between them is what training should randomize over.
+
 ### Recording video with locbench
 
 ```bash
@@ -44,7 +65,7 @@ ring record -o <dir> /cam/0/video     # Ctrl-C when the test is done
 Grey 640 x 400 at 120 fps is about 30 MB/s. Lost frames are detected and allowed for. Use `bgr` for
 locbench's `cal`, which expects colour.
 
-Only calibration uses the video so far. The other tests rely on the servo's feedback, once calibrated.
+Only calibration uses the video. The other tests rely on the servo's feedback, once calibrated.
 
 ## Protocol 2: what the sketch must do
 

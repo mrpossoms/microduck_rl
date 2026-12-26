@@ -96,12 +96,12 @@ def test_steps_find_the_latency(rig_path):
 
 def test_stiffness(rig_path):
     runs = [record(rig_path, "stiffness", "--load-g", g) for g in (50, 200, 350)]
-    assert analyze(rig_path, *runs)["stiffness_nm_per_rad"] == pytest.approx(SIM.stiffness, rel=0.1)
+    assert analyze(rig_path, *runs)["stiffness_nm_per_rad"] == pytest.approx(SIM.stiffness(), rel=0.1)
 
 
 def test_friction(rig_path):
     result = analyze(rig_path, record(rig_path, "friction", "--load-g", 200))
-    assert result["friction_nm"] == pytest.approx(SIM.friction, rel=0.25)
+    assert result["friction_nm"] == pytest.approx(SIM.moving_friction(result["gravity_nm"]), rel=0.25)
 
 
 def test_noise(rig_path):
@@ -198,6 +198,33 @@ def test_reads_locbench_intrinsics(tmp_path):
     path.write_bytes(struct.pack("<I9f", 0x494E5452, 900, 910, 640, 400, 0.1, 0, 0, 0, 0))
     matrix, distortion = video.load_intrinsics(path)
     assert matrix[0, 0] == 900 and matrix[1, 2] == 400 and distortion[0] == pytest.approx(0.1)
+
+
+# Simulation model
+
+
+def test_fit_recovers_the_simulated_servo(rig_path, tmp_path):
+    runs = [record(rig_path, "sweep", "--load-g", g) for g in (0, 150, 350)]
+    runs += [record(rig_path, "steps", "--sizes", 45, "--repeats", 6, "--load-g", g) for g in (0, 200)]
+    out = tmp_path / "servo.json"
+    result = main(["--rig", str(rig_path), "fit", *map(str, runs), "--out", str(out)])
+    assert result["error_on_unused_data_deg"] < 0.3
+    model = json.loads(out.read_text())
+    assert model["kt"] == pytest.approx(SIM.kt, rel=0.05)
+    assert model["R"] == pytest.approx(SIM.ohms, rel=0.07)
+    assert result["servo"]["stiffness_nm_per_rad"]["value"] == pytest.approx(SIM.stiffness(), rel=0.05)
+    assert model["armature"] == pytest.approx(SIM.armature, rel=0.15)
+    assert model["friction_base"] == pytest.approx(SIM.friction, abs=0.006)
+    assert model["latency_ms"] == pytest.approx(SIM.latency_us / 1e3, abs=1)
+    current = result["supply_current_a"]
+    assert current["model"] == pytest.approx(current["measured"], rel=0.1)
+    assert model["about"]["simulated"]
+
+
+def test_fit_refuses_to_mix_servos(rig_path, tmp_path):
+    runs = [record(rig_path, "torque", "--servo", s) for s in ("1", "2")]
+    with pytest.raises(SystemExit, match="different servos"):
+        main(["--rig", str(rig_path), "fit", *map(str, runs), "--out", str(tmp_path / "x.json")])
 
 
 # Safety

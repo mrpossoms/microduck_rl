@@ -1,4 +1,4 @@
-"""servo-rig record TEST | analyze RECORDING... | tests"""
+"""servo-rig record TEST | analyze RECORDING... | fit RECORDING... | tests"""
 
 import argparse
 import json
@@ -49,6 +49,11 @@ def build_parser():
     a.add_argument("--level-pulse", type=float, help="calibrate: pulse in us at which the arm is level")
     a.add_argument("--flip", action="store_true", help="calibrate: raising the arm turns the marker clockwise in the picture")
     a.add_argument("--ref", type=reference, action="append", help="calibrate without video: PULSE_US:DEG, at least twice")
+
+    f = sub.add_parser("fit", help="make a simulation model from sweeps and steps of one servo")
+    f.add_argument("recordings", nargs="+")
+    f.add_argument("--out", type=Path, required=True, help="model file to write, .json")
+    f.add_argument("--pwm-hz", type=int, default=50, help="pulses a second on the robot, for the suggested delay")
     return p
 
 
@@ -79,6 +84,13 @@ def main(argv=None):
             raise SystemExit(f"\nStopped by you, servo released.\nRecorded so far: {bench.dir}") from None
         print(f"Recorded {bench.dir}")
         return bench.dir
+    elif args.command == "fit":
+        from . import fit
+
+        results = analyze.rounded(fit.run([analyze.Recording(p, rig) for p in args.recordings], args.out, pwm_hz=args.pwm_hz))
+        print(json.dumps(results, indent=2))
+        print(f"Wrote {args.out} and {args.out.with_suffix('.png')}")
+        return results
     else:
         if args.video and (args.led is None or args.level_pulse is None):
             parser.error("--video needs --led and --level-pulse")
